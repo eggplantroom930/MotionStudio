@@ -26,7 +26,11 @@ targets:
   MotionStudioTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [MotionStudioTests]
+    sources:
+      - path: MotionStudioTests
+        excludes: [Fixtures]
+      - path: MotionStudioTests/Fixtures/uneven-pts.mp4
+        buildPhase: resources
     dependencies:
       - target: MotionStudio
     settings:

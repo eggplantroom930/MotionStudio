@@ -61,7 +61,7 @@ final class EditorModel: ObservableObject {
     }
 
     func select(_ region: CGRect) {
-        guard canSelect else { return }
+        guard canSelect, !region.isEmpty else { return }
         selection = region
         status = "선택한 프레임에서 정방향 추적을 시작할 수 있습니다."
     }
@@ -103,7 +103,7 @@ final class EditorModel: ObservableObject {
     }
 
     func syncPlaybackTime() {
-        guard isPlaying, let clip else { return }
+        guard isPlaying, player.rate > 0, let clip else { return }
         let time = player.currentTime()
         guard time.isNumeric else { return }
         let index = clip.frames.index(atOrBefore: time)

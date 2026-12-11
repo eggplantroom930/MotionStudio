@@ -4,11 +4,14 @@ import SwiftUI
 struct Viewer: View {
     @ObservedObject var model: EditorModel
     let openVideo: () -> Void
-    @State private var dragRegion: CGRect?
+    @GestureState private var dragRegion: CGRect?
 
     var body: some View {
         GeometryReader { geometry in
-            if let clip = model.clip {
+            if model.isImporting {
+                ProgressView("영상을 복사하고 프레임을 확인하는 중")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let clip = model.clip {
                 let size = fittedSize(clip.geometry.displaySize, in: geometry.size)
                 ZStack {
                     if model.isPlaying {
@@ -36,9 +39,6 @@ struct Viewer: View {
                 .frame(width: size.width, height: size.height)
                 .clipped()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.isImporting {
-                ProgressView("영상을 복사하고 프레임을 확인하는 중")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView {
                     Label("영상 열기", systemImage: "film.stack")
@@ -57,10 +57,11 @@ struct Viewer: View {
 
     private func selectionGesture(in size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
-            .onChanged { dragRegion = region(from: $0, in: size) }
+            .updating($dragRegion) { drag, region, _ in
+                region = self.region(from: drag, in: size)
+            }
             .onEnded {
                 model.select(region(from: $0, in: size))
-                dragRegion = nil
             }
     }
 
