@@ -26,7 +26,7 @@ enum VideoPhotoExport {
         var zoom: CGFloat = 1
     }
 
-    static func composition(clip: VideoClip, appearance: Appearance) -> AVMutableVideoComposition {
+    static func composition(clip: VideoClip, appearance: Appearance, preview: Bool = false) -> AVMutableVideoComposition {
         let frames = clip.frames
         let composition = AVMutableVideoComposition(asset: clip.asset) { request in
             let time = request.compositionTime
@@ -45,6 +45,9 @@ enum VideoPhotoExport {
         }
         composition.renderSize = clip.geometry.displaySize
         composition.sourceTrackIDForFrameTiming = clip.track.trackID
+        if preview {
+            composition.renderScale = Float(min(1, 2048 / max(composition.renderSize.width, composition.renderSize.height)))
+        }
         return composition
     }
 

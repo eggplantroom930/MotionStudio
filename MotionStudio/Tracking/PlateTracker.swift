@@ -61,7 +61,11 @@ enum PlateTracker {
         for (index, timestamp) in times.enumerated() {
             try Task.checkCancellation()
             let regions = try autoreleasepool {
-                guard let frame = try decoder.next(), CMTimeCompare(frame.pts, timestamp) == 0 else {
+                var decoded = try decoder.next()
+                while index == 0, let frame = decoded, CMTimeCompare(frame.pts, timestamp) < 0 {
+                    decoded = try decoder.next()
+                }
+                guard let frame = decoded, CMTimeCompare(frame.pts, timestamp) == 0 else {
                     throw MediaError.frameUnavailable
                 }
                 let time = timestamp.seconds

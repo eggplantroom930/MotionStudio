@@ -320,7 +320,7 @@ final class EditorModel: ObservableObject {
         guard let clip, let item = player.currentItem else { return }
         if let masks = plateMasks, masks.hasDetections {
             item.videoComposition = VideoPhotoExport.composition(
-                clip: clip, appearance: .init(plates: masks, cover: plateCover)
+                clip: clip, appearance: .init(plates: masks, cover: plateCover), preview: true
             )
         } else {
             item.videoComposition = nil
@@ -330,6 +330,10 @@ final class EditorModel: ObservableObject {
 
     func saveMovieToPhotos() {
         guard let clip, !isBusy else { return }
+        if let masks = plateMasks, !masks.hasDetections {
+            errorMessage = "저장할 가림 영역이 없습니다. 번호판 영역을 직접 추가하거나 가림을 초기화하세요."
+            return
+        }
         pause()
         isSavingMovie = true
         status = "사진 앱에 저장할 영상을 준비하는 중입니다."

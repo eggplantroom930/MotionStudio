@@ -51,6 +51,21 @@ final class PlateRedactionTests: XCTestCase {
         XCTAssertGreaterThan(try FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int ?? 0, 100)
     }
 
+    func testRedactedExportRemovesReadablePlateAndKeepsAudio() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "moving-plate"))
+        XCTAssertTrue(clip.metadata.hasAudio)
+        let masks = try await PlateTracker.scan(clip: clip) { _ in }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await VideoPhotoExport.render(clip: clip, appearance: .init(plates: masks, cover: .matchingColor), to: url)
+
+        let exported = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let outputAudio = try await exported.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(outputAudio.count, 1)
+        let still = try await PreviewFrame.image(in: exported, at: .zero)
+        XCTAssertTrue(try PlateDetector.detect(in: CIImage(cgImage: still)).isEmpty)
+    }
+
     private func fixtureURL(named name: String) throws -> URL {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module

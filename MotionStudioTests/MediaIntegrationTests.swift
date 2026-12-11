@@ -63,6 +63,16 @@ final class MediaIntegrationTests: XCTestCase {
         let last = try XCTUnwrap(result.samples.last?.bounds)
         XCTAssertEqual(last.rect.midX - first.rect.midX, 24, accuracy: 8)
         XCTAssertEqual(last.rect.midY, first.rect.midY, accuracy: 8)
+
+        let correctionFrame = 8
+        let manual = CGRect(x: 80.0 / 256, y: 48.0 / 160, width: 64.0 / 256, height: 64.0 / 160)
+        let suffix = try await TrackingEngine.track(clip: clip, startFrame: correctionFrame, displayRegion: manual) { _ in }
+        let corrected = result.replacingSuffix(with: suffix)
+        XCTAssertEqual(corrected.samples.filter { $0.frameIndex < correctionFrame },
+                       result.samples.filter { $0.frameIndex < correctionFrame })
+        XCTAssertEqual(corrected.sample(at: correctionFrame)?.state, .seed)
+        XCTAssertEqual(corrected.sample(at: correctionFrame)?.bounds?.x ?? 0, 80, accuracy: 0.01)
+        XCTAssertEqual(corrected.samples.last?.frameIndex, clip.frames.timestamps.count - 1)
     }
 
     func testApproachBalanceUsesGrowthMeasuredByTracking() async throws {
