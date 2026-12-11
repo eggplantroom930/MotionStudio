@@ -46,15 +46,17 @@ struct FrameIndex {
             let batch: [CMTime]? = try autoreleasepool {
                 guard let sample = output.copyNextSampleBuffer() else { return nil }
                 let count = CMSampleBufferGetNumSamples(sample)
-                if count == 1 { return [CMSampleBufferGetPresentationTimeStamp(sample)] }
+                if count == 0 { return [] }
+                let presentation = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                if count == 1 { return [presentation] }
 
-                // Empty edit buffers contain no video frames. Multi-sample
-                // buffers need timing per sample, even with shared durations.
+                // Apply the buffer's output timing adjustment to each sample.
+                let offset = CMTimeSubtract(presentation, CMSampleBufferGetPresentationTimeStamp(sample))
                 return try (0..<count).map { index in
                     var timing = CMSampleTimingInfo()
                     let status = CMSampleBufferGetSampleTimingInfo(sample, at: index, timingInfoOut: &timing)
                     guard status == noErr else { throw MediaError.invalidFrameTiming }
-                    return timing.presentationTimeStamp
+                    return CMTimeAdd(timing.presentationTimeStamp, offset)
                 }
             }
             guard let batch else { break }

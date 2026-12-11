@@ -22,7 +22,7 @@ final class VideoDecoder {
         while let sample = output.copyNextSampleBuffer() {
             if CMSampleBufferGetNumSamples(sample) == 0 { continue }
             guard let pixels = CMSampleBufferGetImageBuffer(sample) else { throw MediaError.readerFailed }
-            return (pixels, CMSampleBufferGetPresentationTimeStamp(sample))
+            return (pixels, CMSampleBufferGetOutputPresentationTimeStamp(sample))
         }
         guard reader.status == .completed else { throw reader.error ?? MediaError.readerFailed }
         return nil
