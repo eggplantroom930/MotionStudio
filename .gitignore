@@ -1,0 +1,9 @@
+.DS_Store
+MotionStudio.xcodeproj/
+DerivedData/
+build/
+build-tests.log
+*.ipa
+.build/
+.swiftpm/
+build-host-tests.log

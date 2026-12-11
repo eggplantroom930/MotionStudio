@@ -1,0 +1,83 @@
+import SwiftUI
+
+@MainActor
+struct TimelineView: View {
+    @ObservedObject var model: EditorModel
+
+    var body: some View {
+        let frameCount = model.clip?.frames.timestamps.count ?? 0
+        let lastFrame = max(0, frameCount - 1)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Button { model.seek(to: model.frameIndex - 1) } label: {
+                    Label("이전 프레임", systemImage: "backward.frame").labelStyle(.iconOnly)
+                }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .disabled(model.frameIndex == 0)
+
+                Button(action: model.togglePlayback) {
+                    Label(model.isPlaying ? "일시 정지" : "재생",
+                          systemImage: model.isPlaying ? "pause.fill" : "play.fill")
+                    .labelStyle(.iconOnly)
+                }
+                .keyboardShortcut(.space, modifiers: [])
+
+                Button { model.seek(to: model.frameIndex + 1) } label: {
+                    Label("다음 프레임", systemImage: "forward.frame").labelStyle(.iconOnly)
+                }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .disabled(model.frameIndex >= lastFrame)
+
+                Spacer(minLength: 4)
+                if let time = model.currentTime {
+                    Text("\(time.seconds.formatted(.number.precision(.fractionLength(3))))초")
+                        .accessibilityLabel("현재 시간")
+                    Text("\(model.frameIndex + 1) / \(frameCount)")
+                        .accessibilityLabel("현재 프레임 \(model.frameIndex + 1), 총 \(frameCount)")
+                } else {
+                    Text("타임라인").foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline.monospacedDigit())
+            .buttonStyle(.bordered)
+
+            Slider(value: Binding(
+                get: { Double(model.frameIndex) },
+                set: { model.seek(to: Int($0)) }
+            ), in: 0...Double(max(1, lastFrame)), step: 1)
+            .disabled(frameCount <= 1)
+            .accessibilityLabel("프레임 탐색")
+            .accessibilityValue("\(frameCount == 0 ? 0 : model.frameIndex + 1) / \(frameCount)")
+
+            if let result = model.result, let first = result.samples.first, let last = result.samples.last {
+                coverage(start: first.frameIndex, end: last.frameIndex, lastFrame: lastFrame, lost: last.state == .lost)
+                    .accessibilityLabel(last.state == .lost
+                        ? "프레임 \(last.frameIndex + 1)에서 피사체 놓침"
+                        : "프레임 \(first.frameIndex + 1)부터 \(last.frameIndex + 1)까지 추적")
+            }
+        }
+        .disabled(model.clip == nil || model.isBusy)
+        .padding(12)
+        .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func coverage(start: Int, end: Int, lastFrame: Int, lost: Bool) -> some View {
+        GeometryReader { geometry in
+            let range = CGFloat(max(1, lastFrame))
+            let width = max(0, geometry.size.width - 4)
+            let startX = width * CGFloat(start) / range
+            let endX = width * CGFloat(end) / range
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.12))
+                Capsule().fill(EditorPalette.accent)
+                    .frame(width: endX - startX + 4).offset(x: startX)
+                if lost {
+                    Circle().fill(.red).frame(width: 6, height: 6)
+                        .offset(x: min(endX, geometry.size.width - 6))
+                }
+            }
+        }
+        .frame(height: 4)
+        .padding(.horizontal, 10)
+    }
+}

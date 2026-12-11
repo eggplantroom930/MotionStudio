@@ -1,0 +1,62 @@
+import CoreGraphics
+
+struct PixelRect: Codable, Equatable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+
+    init(_ rect: CGRect) {
+        x = Double(rect.minX)
+        y = Double(rect.minY)
+        width = Double(rect.width)
+        height = Double(rect.height)
+    }
+
+    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+}
+
+struct TrackSample: Codable, Equatable {
+    enum State: String, Codable { case seed, tracked, lost }
+
+    let frameIndex: Int
+    let presentationTime: MediaTimestamp
+    let state: State
+    let bounds: PixelRect?
+    let confidence: Float?
+}
+
+struct TrackingResult: Codable, Equatable {
+    enum Termination: String, Codable { case endOfClip, targetLost }
+
+    let schemaVersion = 1
+    let coordinateSpace = "encodedPixelsTopLeft"
+    let source: VideoMetadata
+    let termination: Termination
+    let samples: [TrackSample]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, coordinateSpace, source, termination, samples
+    }
+
+    var hasTrackedFrames: Bool {
+        samples.dropFirst().contains { $0.state == .tracked }
+    }
+
+    func sample(at frameIndex: Int) -> TrackSample? {
+        guard let first = samples.first else { return nil }
+        let offset = frameIndex - first.frameIndex
+        return samples.indices.contains(offset) ? samples[offset] : nil
+    }
+
+    func replacingSuffix(with correction: TrackingResult) -> TrackingResult {
+        guard let start = correction.samples.first?.frameIndex, sample(at: start) != nil else { return correction }
+        return TrackingResult(source: source, termination: correction.termination,
+                              samples: Array(samples.prefix { $0.frameIndex < start }) + correction.samples)
+    }
+}
+
+struct TrackingProgress {
+    let processed: Int
+    let total: Int
+}
