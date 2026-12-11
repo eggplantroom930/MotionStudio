@@ -10,6 +10,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var previewError: String?
     @Published private(set) var selection: CGRect?
     @Published private(set) var result: TrackingResult?
+    @Published private(set) var trackingPreview: TrackingPreview?
     @Published private(set) var progress: TrackingProgress?
     @Published private(set) var isImporting = false
     @Published private(set) var isPlaying = false
@@ -30,11 +31,6 @@ final class EditorModel: ObservableObject {
     var currentSample: TrackSample? { result?.sample(at: frameIndex) }
     var effectiveLockStrength: Double { isSubjectLockEnabled ? subjectLockStrength : 0 }
 
-    var trackingPreview: TrackingPreview? {
-        guard let result, let clip else { return nil }
-        return TrackingPreview(result: result, geometry: clip.geometry)
-    }
-
     func importVideo(_ load: () async throws -> VideoClip) async {
         guard !isImporting, !isTracking else { return }
         pause()
@@ -50,6 +46,7 @@ final class EditorModel: ObservableObject {
             frameIndex = 0
             selection = nil
             result = nil
+            trackingPreview = nil
             status = "미리보기에서 피사체를 탭하거나 영역을 드래그하세요."
             loadPreview()
         } catch is CancellationError {
@@ -162,8 +159,10 @@ final class EditorModel: ObservableObject {
                 let next = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection) {
                     self.progress = $0
                 }
+                let motion = try await TrackingPreview.prepare(result: next, geometry: clip.geometry)
                 try Task.checkCancellation()
                 result = next
+                trackingPreview = motion
                 self.selection = nil
                 if next.samples.count == 1 {
                     status = "선택한 시점 이후에 추적할 프레임이 없습니다."

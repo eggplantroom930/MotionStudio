@@ -3,51 +3,103 @@ import XCTest
 @testable import MotionStudio
 
 final class TrackingPreviewTests: XCTestCase {
-    func testStrengthLocksTheTargetInOrientedDisplayCoordinates() throws {
-        let preview = try makePreview()
-        XCTAssertTrue(preview.result.hasTrackedFrames)
-
-        let original = try XCTUnwrap(preview.frame(at: 5, strength: 0))
-        let half = try XCTUnwrap(preview.frame(at: 5, strength: 0.5))
-        let locked = try XCTUnwrap(preview.frame(at: 5, strength: 1))
-        let seed = try XCTUnwrap(preview.frame(at: 4, strength: 1))
+    func testStrengthLocksTheTargetInOrientedDisplayCoordinates() async throws {
+        let preview = try await makeRotatedPreview()
+        let time = CMTime(value: 5, timescale: 30)
+        let original = try XCTUnwrap(preview.frame(at: time, strength: 0))
+        let half = try XCTUnwrap(preview.frame(at: time, strength: 0.5))
+        let locked = try XCTUnwrap(preview.frame(at: time, strength: 1))
+        let seed = try XCTUnwrap(preview.frame(at: CMTime(value: 4, timescale: 30), strength: 1))
+        let originalRegion = try XCTUnwrap(original.region)
+        let halfRegion = try XCTUnwrap(half.region)
+        let lockedRegion = try XCTUnwrap(locked.region)
+        let seedRegion = try XCTUnwrap(seed.region)
 
         XCTAssertEqual(original.translation, .zero)
-        XCTAssertEqual(half.region.midX, 0.6, accuracy: 0.0001)
-        XCTAssertEqual(half.region.midY, 0.4, accuracy: 0.0001)
-        XCTAssertEqual(locked.region.midX, seed.region.midX, accuracy: 0.0001)
-        XCTAssertEqual(locked.region.midY, seed.region.midY, accuracy: 0.0001)
+        XCTAssertEqual(halfRegion.midX, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(halfRegion.midY, 0.4, accuracy: 0.0001)
+        XCTAssertEqual(lockedRegion.midX, seedRegion.midX, accuracy: 0.0001)
+        XCTAssertEqual(lockedRegion.midY, seedRegion.midY, accuracy: 0.0001)
 
-        let source = half.sourceRegion(for: half.region)
-        XCTAssertEqual(source.midX, original.region.midX, accuracy: 0.0001)
-        XCTAssertEqual(source.midY, original.region.midY, accuracy: 0.0001)
+        let source = half.sourceRegion(for: halfRegion)
+        XCTAssertEqual(source.midX, originalRegion.midX, accuracy: 0.0001)
+        XCTAssertEqual(source.midY, originalRegion.midY, accuracy: 0.0001)
     }
 
-    func testTrackingPreviewLeavesFramesOutsideCoverageUnchanged() throws {
-        let preview = try makePreview()
-        XCTAssertNil(preview.frame(at: 3, strength: 1))
-        XCTAssertNil(preview.frame(at: 6, strength: 1))
-        XCTAssertNil(preview.frame(at: 7, strength: 1))
+    func testTrackingLossEasesCorrectionBackToOriginal() async throws {
+        let preview = try await makeRotatedPreview()
+        XCTAssertNil(preview.frame(at: CMTime(value: 3, timescale: 30), strength: 1))
+
+        let last = try XCTUnwrap(preview.frame(at: CMTime(value: 5, timescale: 30), strength: 1))
+        let lossTime = CMTime(value: 6, timescale: 30)
+        let lost = try XCTUnwrap(preview.frame(at: lossTime, strength: 1))
+        let halfway = CMTimeAdd(lossTime, CMTime(value: 1, timescale: 8))
+        let release = try XCTUnwrap(preview.frame(at: halfway, strength: 1))
+
+        XCTAssertNil(lost.region)
+        XCTAssertEqual(lost.translation, last.translation)
+        XCTAssertNil(release.region)
+        XCTAssertEqual(release.translation.dx, last.translation.dx * 0.5, accuracy: 0.0001)
+        XCTAssertEqual(release.translation.dy, last.translation.dy * 0.5, accuracy: 0.0001)
+        XCTAssertNil(preview.frame(at: CMTimeAdd(lossTime, CMTime(value: 3, timescale: 10)), strength: 1))
     }
 
-    private func makePreview() throws -> TrackingPreview {
-        let geometry = try VideoGeometry(
-            encodedSize: CGSize(width: 200, height: 100),
-            preferredTransform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 100, ty: 0)
-        )
-        let source = VideoMetadata(
-            fileName: "portrait.mov", width: 200, height: 100, displayWidth: 100, displayHeight: 200,
-            durationSeconds: 1, nominalFrameRate: nil, codec: "avc1",
-            bitsPerComponent: nil, colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil, hasAudio: false
-        )
-        let result = TrackingResult(source: source, termination: .targetLost, samples: [
+    func testInterpolatesUsingIrregularPresentationTimesWithoutLaggingSteadyMotion() async throws {
+        let times: [Int64] = [600, 635, 710, 763]
+        let samples = times.enumerated().map { index, time in
+            sample(index: index, time: CMTime(value: time, timescale: 1000), x: 40 + CGFloat(time - 600) / 5)
+        }
+        let preview = try await makePreview(samples: samples)
+        let between = try XCTUnwrap(preview.frame(at: CMTime(value: 660, timescale: 1000), strength: 1))
+        let last = try XCTUnwrap(preview.frame(at: CMTime(value: 763, timescale: 1000), strength: 1))
+
+        XCTAssertEqual(between.translation.dx, -12.0 / 200, accuracy: 0.0001)
+        XCTAssertEqual(last.translation.dx, -32.6 / 200, accuracy: 0.0001)
+    }
+
+    func testSuppressesFrameToFrameJitterInTheCorrection() async throws {
+        // The target moves at a constant rate beneath alternating four-pixel tracking errors.
+        let samples = (0..<36).map { index in
+            sample(index: index, time: CMTime(value: Int64(index), timescale: 30),
+                   x: 25 + CGFloat(index) * 2 + (index.isMultiple(of: 2) ? 4 : -4))
+        }
+        let preview = try await makePreview(samples: samples)
+        let translations = try (10...25).map { index in
+            try XCTUnwrap(preview.frame(at: CMTime(value: Int64(index), timescale: 30), strength: 1)).translation.dx
+        }
+
+        for (previous, current) in zip(translations, translations.dropFirst()) {
+            XCTAssertEqual(current - previous, -2.0 / 200, accuracy: 0.004)
+        }
+    }
+
+    private func makeRotatedPreview() async throws -> TrackingPreview {
+        let samples = [
             TrackSample(frameIndex: 4, presentationTime: MediaTimestamp(CMTime(value: 4, timescale: 30)),
                         state: .seed, bounds: PixelRect(CGRect(x: 50, y: 20, width: 20, height: 20)), confidence: nil),
             TrackSample(frameIndex: 5, presentationTime: MediaTimestamp(CMTime(value: 5, timescale: 30)),
                         state: .tracked, bounds: PixelRect(CGRect(x: 90, y: 40, width: 20, height: 20)), confidence: 1),
             TrackSample(frameIndex: 6, presentationTime: MediaTimestamp(CMTime(value: 6, timescale: 30)),
                         state: .lost, bounds: nil, confidence: 0.2)
-        ])
-        return TrackingPreview(result: result, geometry: geometry)
+        ]
+        return try await makePreview(samples: samples, transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 100, ty: 0))
+    }
+
+    private func makePreview(samples: [TrackSample], transform: CGAffineTransform = .identity) async throws -> TrackingPreview {
+        let geometry = try VideoGeometry(encodedSize: CGSize(width: 200, height: 100), preferredTransform: transform)
+        let source = VideoMetadata(
+            fileName: "clip.mov", width: 200, height: 100,
+            displayWidth: Int(geometry.displaySize.width), displayHeight: Int(geometry.displaySize.height),
+            durationSeconds: 2, nominalFrameRate: nil, codec: "avc1",
+            bitsPerComponent: nil, colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil, hasAudio: false
+        )
+        let termination: TrackingResult.Termination = samples.last?.state == .lost ? .targetLost : .endOfClip
+        let result = TrackingResult(source: source, termination: termination, samples: samples)
+        return try await TrackingPreview.prepare(result: result, geometry: geometry)
+    }
+
+    private func sample(index: Int, time: CMTime, x: CGFloat) -> TrackSample {
+        TrackSample(frameIndex: index, presentationTime: MediaTimestamp(time), state: index == 0 ? .seed : .tracked,
+                    bounds: PixelRect(CGRect(x: x, y: 20, width: 20, height: 20)), confidence: 1)
     }
 }

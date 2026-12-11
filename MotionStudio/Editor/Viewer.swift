@@ -18,9 +18,9 @@ struct Viewer: View {
                 let strength = model.effectiveLockStrength
                 ZStack {
                     if model.isPlaying {
-                        PlayerSurface(player: model.player, frames: clip.frames, tracking: tracking, strength: strength)
+                        PlayerSurface(player: model.player, tracking: tracking, strength: strength)
                     } else if let frame = model.preview {
-                        let trackingFrame = tracking?.frame(at: model.frameIndex, strength: strength)
+                        let trackingFrame = model.currentTime.flatMap { tracking?.frame(at: $0, strength: strength) }
                         let translation = trackingFrame?.translation ?? .zero
                         let visibleSelection = model.selection?.offsetBy(dx: translation.dx, dy: translation.dy)
                         Image(decorative: frame, scale: 1)

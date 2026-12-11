@@ -1,8 +1,9 @@
 import CoreGraphics
+import CoreMedia
 
 struct TrackingPreview {
     struct Frame {
-        let region: CGRect
+        let region: CGRect?
         let translation: CGVector
 
         func sourceRegion(for visibleRegion: CGRect) -> CGRect {
@@ -11,20 +12,164 @@ struct TrackingPreview {
         }
     }
 
-    let result: TrackingResult
-    let geometry: VideoGeometry
+    private struct Keyframe {
+        let time: CGFloat
+        let center: CGPoint
+        let size: CGSize
+        var velocity = CGVector.zero
+    }
 
-    func frame(at index: Int, strength: Double) -> Frame? {
-        guard let seed = result.samples.first?.bounds,
-              let current = result.sample(at: index)?.bounds else { return nil }
+    private static let smoothingRadius: CGFloat = 0.20
+    private static let releaseDuration: CGFloat = 0.25
 
-        let anchor = geometry.displayRect(fromSourcePixels: seed.rect)
-        let region = geometry.displayRect(fromSourcePixels: current.rect)
+    private let startTime: CMTime
+    private let keyframes: [Keyframe]
+    private let lossTime: CGFloat?
+
+    // Build the motion curve once on the async executor, before playback.
+    static func prepare(result: TrackingResult, geometry: VideoGeometry) async throws -> Self {
+        let start = result.samples.first?.presentationTime.time ?? .zero
+        var recorded: [Keyframe] = []
+        var lossTime: CGFloat?
+        for sample in result.samples {
+            try Task.checkCancellation()
+            let time = CGFloat(CMTimeSubtract(sample.presentationTime.time, start).seconds)
+            guard time.isFinite, time >= 0, time > (recorded.last?.time ?? -.infinity) else {
+                throw MediaError.invalidFrameTiming
+            }
+            guard let bounds = sample.bounds else {
+                lossTime = time
+                break
+            }
+            let region = geometry.displayRect(fromSourcePixels: bounds.rect)
+            recorded.append(Keyframe(time: time, center: CGPoint(x: region.midX, y: region.midY), size: region.size))
+        }
+        return Self(startTime: start, keyframes: try smooth(recorded), lossTime: lossTime)
+    }
+
+    func frame(at time: CMTime, strength: Double) -> Frame? {
+        guard time.isNumeric else { return nil }
+        let elapsed = CGFloat(CMTimeSubtract(time, startTime).seconds)
+        guard elapsed.isFinite, elapsed >= 0, let anchor = keyframes.first?.center else { return nil }
         let amount = CGFloat(min(max(strength, 0), 1))
-        let translation = CGVector(
-            dx: (anchor.midX - region.midX) * amount,
-            dy: (anchor.midY - region.midY) * amount
+
+        if let lossTime, elapsed >= lossTime {
+            let fraction = (elapsed - lossTime) / Self.releaseDuration
+            guard fraction < 1, amount > 0, let last = keyframes.last?.center else { return nil }
+            let remaining = 1 - fraction * fraction * (3 - 2 * fraction)
+            return Frame(region: nil, translation: translation(from: last, to: anchor, amount: amount * remaining))
+        }
+
+        let position = position(at: elapsed)
+        let offset = translation(from: position.center, to: anchor, amount: amount)
+        let region = CGRect(
+            x: position.center.x - position.size.width / 2 + offset.dx,
+            y: position.center.y - position.size.height / 2 + offset.dy,
+            width: position.size.width,
+            height: position.size.height
         )
-        return Frame(region: region.offsetBy(dx: translation.dx, dy: translation.dy), translation: translation)
+        return Frame(region: region, translation: offset)
+    }
+
+    private func translation(from center: CGPoint, to anchor: CGPoint, amount: CGFloat) -> CGVector {
+        CGVector(dx: (anchor.x - center.x) * amount, dy: (anchor.y - center.y) * amount)
+    }
+
+    private func position(at time: CGFloat) -> Keyframe {
+        var lower = 0
+        var upper = keyframes.count - 1
+        if time >= keyframes[upper].time { return keyframes[upper] }
+
+        while lower + 1 < upper {
+            let middle = lower + (upper - lower) / 2
+            if keyframes[middle].time <= time { lower = middle } else { upper = middle }
+        }
+
+        let start = keyframes[lower]
+        let end = keyframes[upper]
+        let duration = end.time - start.time
+        let fraction = (time - start.time) / duration
+        let inverse = 1 - fraction
+        let blend = fraction * fraction * (3 - 2 * fraction)
+        let startSlope = fraction * inverse * inverse * duration
+        let endSlope = -fraction * fraction * inverse * duration
+        let center = CGPoint(
+            x: start.center.x + (end.center.x - start.center.x) * blend
+                + start.velocity.dx * startSlope + end.velocity.dx * endSlope,
+            y: start.center.y + (end.center.y - start.center.y) * blend
+                + start.velocity.dy * startSlope + end.velocity.dy * endSlope
+        )
+        let size = CGSize(
+            width: start.size.width + (end.size.width - start.size.width) * fraction,
+            height: start.size.height + (end.size.height - start.size.height) * fraction
+        )
+        return Keyframe(time: time, center: center, size: size)
+    }
+
+    private static func smooth(_ input: [Keyframe]) throws -> [Keyframe] {
+        guard input.count > 1 else { return input }
+        var output: [Keyframe] = []
+        output.reserveCapacity(input.count)
+        var left = 0
+        var right = 0
+
+        for point in input {
+            try Task.checkCancellation()
+            while input[left].time < point.time - smoothingRadius { left += 1 }
+            while right < input.count, input[right].time <= point.time + smoothingRadius { right += 1 }
+
+            // Fit the local position against time so steady motion keeps its speed.
+            var weight: CGFloat = 0
+            var time: CGFloat = 0
+            var timeSquared: CGFloat = 0
+            var x: CGFloat = 0
+            var y: CGFloat = 0
+            var timeX: CGFloat = 0
+            var timeY: CGFloat = 0
+            var width: CGFloat = 0
+            var height: CGFloat = 0
+            for neighbor in input[left..<right] {
+                let delta = neighbor.time - point.time
+                let falloff = 1 - abs(delta) / smoothingRadius
+                let w = falloff * falloff
+                weight += w
+                time += w * delta
+                timeSquared += w * delta * delta
+                x += w * neighbor.center.x
+                y += w * neighbor.center.y
+                timeX += w * delta * neighbor.center.x
+                timeY += w * delta * neighbor.center.y
+                width += w * neighbor.size.width
+                height += w * neighbor.size.height
+            }
+
+            let determinant = weight * timeSquared - time * time
+            let center = determinant > 0.000000000001
+                ? CGPoint(x: (timeSquared * x - time * timeX) / determinant,
+                          y: (timeSquared * y - time * timeY) / determinant)
+                : CGPoint(x: x / weight, y: y / weight)
+            output.append(Keyframe(time: point.time, center: center, size: CGSize(width: width / weight, height: height / weight)))
+        }
+
+        for index in output.indices {
+            // Limit tangents to the neighboring directions to avoid overshooting turns.
+            let current = output[index]
+            let before = index > 0 ? output[index - 1] : current
+            let after = index + 1 < output.count ? output[index + 1] : current
+            output[index].velocity = CGVector(
+                dx: tangent(before.center.x, current.center.x, after.center.x, current.time - before.time, after.time - current.time),
+                dy: tangent(before.center.y, current.center.y, after.center.y, current.time - before.time, after.time - current.time)
+            )
+        }
+        return output
+    }
+
+    private static func tangent(_ before: CGFloat, _ current: CGFloat, _ after: CGFloat, _ left: CGFloat, _ right: CGFloat) -> CGFloat {
+        if left == 0 { return (after - current) / right }
+        if right == 0 { return (current - before) / left }
+        let incoming = (current - before) / left
+        let outgoing = (after - current) / right
+        guard incoming * outgoing > 0 else { return 0 }
+        return 2 * incoming * outgoing / (incoming + outgoing)
     }
 }

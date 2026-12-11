@@ -5,6 +5,8 @@ struct MediaTimestamp: Codable, Equatable {
     let timescale: Int32
     let epoch: Int64
 
+    var time: CMTime { CMTime(value: value, timescale: timescale, flags: .valid, epoch: epoch) }
+
     init(_ time: CMTime) {
         value = time.value
         timescale = time.timescale

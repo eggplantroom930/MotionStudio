@@ -4,7 +4,6 @@ import UIKit
 
 struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer
-    let frames: FrameIndex
     let tracking: TrackingPreview?
     let strength: Double
 
@@ -13,7 +12,7 @@ struct PlayerSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PlayerView, context: Context) {
-        view.configure(player: player, frames: frames, tracking: tracking, strength: strength)
+        view.configure(player: player, tracking: tracking, strength: strength)
     }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
@@ -22,9 +21,8 @@ struct PlayerSurface: UIViewRepresentable {
 
     final class PlayerView: UIView {
         private let playerLayer = AVPlayerLayer()
-        private let regionLayer = CAShapeLayer()
+        private let regionLayer = CALayer()
         private var displayLink: CADisplayLink?
-        private var frames: FrameIndex?
         private var tracking: TrackingPreview?
         private var strength = 0.0
 
@@ -32,9 +30,10 @@ struct PlayerSurface: UIViewRepresentable {
             super.init(frame: frame)
             clipsToBounds = true
             playerLayer.videoGravity = .resizeAspect
-            regionLayer.strokeColor = UIColor(EditorPalette.accent).cgColor
-            regionLayer.fillColor = nil
-            regionLayer.lineWidth = 2
+            regionLayer.borderColor = UIColor(EditorPalette.accent).cgColor
+            regionLayer.borderWidth = 2
+            regionLayer.cornerRadius = 2
+            regionLayer.isHidden = true
             layer.addSublayer(playerLayer)
             layer.addSublayer(regionLayer)
         }
@@ -43,13 +42,12 @@ struct PlayerSurface: UIViewRepresentable {
             fatalError("PlayerView is created by PlayerSurface")
         }
 
-        func configure(player: AVPlayer, frames: FrameIndex, tracking: TrackingPreview?, strength: Double) {
+        func configure(player: AVPlayer, tracking: TrackingPreview?, strength: Double) {
             if playerLayer.player !== player { playerLayer.player = player }
-            self.frames = frames
             self.tracking = tracking
             self.strength = strength
             updateDisplayLink()
-            updateTracking()
+            if displayLink == nil { updateTracking() }
         }
 
         override func layoutSubviews() {
@@ -58,7 +56,6 @@ struct PlayerSurface: UIViewRepresentable {
             CATransaction.setDisableActions(true)
             playerLayer.bounds = CGRect(origin: .zero, size: bounds.size)
             playerLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            regionLayer.frame = bounds
             CATransaction.commit()
             updateTracking()
         }
@@ -82,6 +79,7 @@ struct PlayerSurface: UIViewRepresentable {
             }
             guard displayLink == nil else { return }
             let link = CADisplayLink(target: self, selector: #selector(updateTracking))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -92,25 +90,27 @@ struct PlayerSurface: UIViewRepresentable {
             defer { CATransaction.commit() }
 
             let videoRect = playerLayer.videoRect
-            guard let frames, let time = playerLayer.player?.currentTime(), time.isNumeric,
-                  let frame = tracking?.frame(at: frames.index(atOrBefore: time), strength: strength),
-                  !videoRect.isEmpty else {
-                playerLayer.setAffineTransform(.identity)
-                regionLayer.path = nil
+            let time = playerLayer.player?.currentTime() ?? .invalid
+            let frame = videoRect.isEmpty ? nil : tracking?.frame(at: time, strength: strength)
+            let translation = frame?.translation ?? .zero
+            let transform = CGAffineTransform(
+                translationX: translation.dx * videoRect.width,
+                y: translation.dy * videoRect.height
+            )
+            if playerLayer.affineTransform() != transform { playerLayer.setAffineTransform(transform) }
+
+            guard let region = frame?.region else {
+                regionLayer.isHidden = true
                 return
             }
-
-            playerLayer.setAffineTransform(CGAffineTransform(
-                translationX: frame.translation.dx * videoRect.width,
-                y: frame.translation.dy * videoRect.height
-            ))
             let box = CGRect(
-                x: videoRect.minX + frame.region.minX * videoRect.width,
-                y: videoRect.minY + frame.region.minY * videoRect.height,
-                width: frame.region.width * videoRect.width,
-                height: frame.region.height * videoRect.height
+                x: videoRect.minX + region.minX * videoRect.width,
+                y: videoRect.minY + region.minY * videoRect.height,
+                width: region.width * videoRect.width,
+                height: region.height * videoRect.height
             )
-            regionLayer.path = CGPath(roundedRect: box, cornerWidth: 2, cornerHeight: 2, transform: nil)
+            if regionLayer.frame != box { regionLayer.frame = box }
+            if regionLayer.isHidden { regionLayer.isHidden = false }
         }
     }
 }
