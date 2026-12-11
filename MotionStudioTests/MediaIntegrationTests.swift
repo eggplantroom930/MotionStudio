@@ -65,6 +65,18 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertEqual(last.rect.midY, first.rect.midY, accuracy: 8)
     }
 
+    func testApproachBalanceUsesGrowthMeasuredByTracking() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "approaching-subject"))
+        let selection = CGRect(x: 104.0 / 256, y: 56.0 / 160, width: 48.0 / 256, height: 48.0 / 160)
+        let result = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: selection) { _ in }
+        let preview = try await TrackingPreview.prepare(result: result, geometry: clip.geometry)
+
+        XCTAssertTrue(preview.canBalanceApproach, "Tracked widths: \(result.samples.compactMap { $0.bounds?.width })")
+        let slow = preview.playbackRate(at: CMTime(value: 1, timescale: 2), strength: 1)
+        let fast = preview.playbackRate(at: CMTime(value: 3, timescale: 2), strength: 1)
+        XCTAssertGreaterThan(slow, fast)
+    }
+
     private func fixtureURL(named name: String) throws -> URL {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module

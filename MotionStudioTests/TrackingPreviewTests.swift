@@ -11,8 +11,10 @@ final class TrackingPreviewTests: XCTestCase {
         let locked = try XCTUnwrap(preview.frame(at: time, strength: 1))
         let seed = try XCTUnwrap(preview.frame(at: CMTime(value: 4, timescale: 30), strength: 1))
         let originalRegion = try XCTUnwrap(original.region)
-        let halfRegion = try XCTUnwrap(half.region)
-        let lockedRegion = try XCTUnwrap(locked.region)
+        let halfTransform = ViewportTransform(translation: half.translation, zoom: 1)
+        let halfRegion = halfTransform.visibleRegion(for: try XCTUnwrap(half.region))
+        let lockedRegion = ViewportTransform(translation: locked.translation, zoom: 1)
+            .visibleRegion(for: try XCTUnwrap(locked.region))
         let seedRegion = try XCTUnwrap(seed.region)
 
         XCTAssertEqual(original.translation, .zero)
@@ -21,7 +23,7 @@ final class TrackingPreviewTests: XCTestCase {
         XCTAssertEqual(lockedRegion.midX, seedRegion.midX, accuracy: 0.0001)
         XCTAssertEqual(lockedRegion.midY, seedRegion.midY, accuracy: 0.0001)
 
-        let source = half.sourceRegion(for: halfRegion)
+        let source = halfTransform.sourceRegion(for: halfRegion)
         XCTAssertEqual(source.midX, originalRegion.midX, accuracy: 0.0001)
         XCTAssertEqual(source.midY, originalRegion.midY, accuracy: 0.0001)
     }

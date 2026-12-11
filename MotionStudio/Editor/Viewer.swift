@@ -16,25 +16,28 @@ struct Viewer: View {
                 let size = fittedSize(clip.geometry.displaySize, in: geometry.size)
                 let tracking = model.trackingPreview
                 let strength = model.effectiveLockStrength
+                let zoom = CGFloat(model.previewZoom)
                 ZStack {
                     if model.isPlaying {
-                        PlayerSurface(player: model.player, tracking: tracking, strength: strength)
+                        PlayerSurface(player: model.player, tracking: tracking, strength: strength, zoom: zoom)
                     } else if let frame = model.preview {
                         let trackingFrame = model.currentTime.flatMap { tracking?.frame(at: $0, strength: strength) }
-                        let translation = trackingFrame?.translation ?? .zero
-                        let visibleSelection = model.selection?.offsetBy(dx: translation.dx, dy: translation.dy)
+                        let transform = ViewportTransform(translation: trackingFrame?.translation ?? .zero, zoom: zoom)
+                        let centered = transform.centered(in: size)
+                        let region = (model.selection ?? trackingFrame?.region).map(transform.visibleRegion)
                         Image(decorative: frame, scale: 1)
                             .resizable()
-                            .offset(x: translation.dx * size.width, y: translation.dy * size.height)
+                            .scaleEffect(zoom)
+                            .offset(x: centered.tx, y: centered.ty)
                             .accessibilityLabel("영상 프레임")
 
-                        if let region = dragRegion ?? visibleSelection ?? trackingFrame?.region {
+                        if let region = dragRegion ?? region {
                             RegionOutline(region: region, size: size, isSelection: model.selection != nil || dragRegion != nil)
                         }
                         if model.canSelect {
                             Color.clear
                                 .contentShape(Rectangle())
-                                .gesture(selectionGesture(in: size, trackingFrame: trackingFrame))
+                                .gesture(selectionGesture(in: size, transform: transform))
                                 .accessibilityHidden(true)
                         }
                     } else if model.previewLoading {
@@ -62,14 +65,14 @@ struct Viewer: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private func selectionGesture(in size: CGSize, trackingFrame: TrackingPreview.Frame?) -> some Gesture {
+    private func selectionGesture(in size: CGSize, transform: ViewportTransform) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .updating($dragRegion) { drag, region, _ in
                 region = self.region(from: drag, in: size)
             }
             .onEnded {
                 let visible = region(from: $0, in: size)
-                model.select(trackingFrame?.sourceRegion(for: visible) ?? visible)
+                model.select(transform.sourceRegion(for: visible))
             }
     }
 

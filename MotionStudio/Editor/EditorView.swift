@@ -168,6 +168,17 @@ struct EditorView: View {
             .buttonStyle(.borderedProminent)
             .disabled(!model.canSelect || model.selection == nil)
 
+            if model.selection == nil, model.result != nil {
+                Button("영역 다시 조정", action: model.editTrackedRegion)
+                    .buttonStyle(.bordered)
+                    .disabled(!model.canSelect)
+            }
+            if model.selection != nil || model.result != nil {
+                Button("피사체 초기화", role: .destructive, action: model.resetSubject)
+                    .buttonStyle(.bordered)
+                    .disabled(model.isTracking || model.isImporting)
+            }
+
             if let progress = model.progress {
                 ProgressView(value: Double(progress.processed), total: Double(progress.total))
                 Text("\(progress.processed) / \(progress.total) 프레임")
@@ -181,19 +192,28 @@ struct EditorView: View {
                 Divider()
                 Toggle("피사체 고정", isOn: $model.isSubjectLockEnabled)
                     .disabled(model.isTracking || model.isImporting)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("보정 강도")
-                        Spacer()
-                        Text(model.subjectLockStrength.formatted(.percent.precision(.fractionLength(0))))
-                            .monospacedDigit()
+                percentageSlider("고정 강도", value: $model.subjectLockStrength, range: 0...1)
+                    .disabled(!model.isSubjectLockEnabled || model.isTracking || model.isImporting)
+
+                let canBalance = model.trackingPreview?.canBalanceApproach == true
+                Toggle("접근 속도 보정", isOn: $model.isApproachBalanceEnabled)
+                    .disabled(!canBalance || model.isTracking || model.isImporting)
+                if canBalance {
+                    percentageSlider("속도 보정 강도", value: $model.approachBalanceStrength, range: 0...1)
+                        .disabled(!model.isApproachBalanceEnabled || model.isTracking || model.isImporting)
+                    if model.isPlaying, model.isApproachBalanceEnabled {
+                        detail("재생 속도", "\(model.playbackRate.formatted(.number.precision(.fractionLength(2))))×")
                     }
-                    .font(.subheadline)
-                    Slider(value: $model.subjectLockStrength, in: 0...1, step: 0.01)
-                        .accessibilityLabel("보정 강도")
-                        .accessibilityValue(model.subjectLockStrength.formatted(.percent.precision(.fractionLength(0))))
+                } else {
+                    Text("피사체 크기가 커지는 구간에서 사용할 수 있습니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .disabled(!model.isSubjectLockEnabled || model.isTracking || model.isImporting)
+            }
+            if model.clip != nil {
+                Divider()
+                percentageSlider("안정화 줌", value: $model.previewZoom, range: 1...2.5)
+                    .disabled(model.isImporting)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -201,8 +221,44 @@ struct EditorView: View {
         .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 8))
     }
 
+    private func percentageSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        let percentage = value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 6)
+                Text(percentage).monospacedDigit()
+            }
+            .font(.subheadline)
+            Slider(value: value, in: range, step: 0.01)
+                .accessibilityLabel(title)
+                .accessibilityValue(percentage)
+        }
+    }
+
     private var inspectorPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let selection = model.selection {
+                Label("피사체 영역", systemImage: "viewfinder.rectangular")
+                    .font(.headline)
+                ForEach(SelectionComponent.allCases) { component in
+                    let value = Binding(
+                        get: { Double(component.value(in: model.selection ?? selection)) },
+                        set: { model.adjustSelection(component, value: $0) }
+                    )
+                    Stepper(value: value, in: 0...1, step: 0.0025) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(component.title)
+                            Text(value.wrappedValue.formatted(.percent.precision(.fractionLength(2))))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.caption)
+                    }
+                    .disabled(!model.canSelect)
+                }
+                Divider()
+            }
             Label("영상 정보", systemImage: "info.circle").font(.headline)
             if let clip = model.clip {
                 let metadata = clip.metadata

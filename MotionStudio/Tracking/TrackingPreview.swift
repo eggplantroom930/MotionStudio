@@ -5,11 +5,6 @@ struct TrackingPreview {
     struct Frame {
         let region: CGRect?
         let translation: CGVector
-
-        func sourceRegion(for visibleRegion: CGRect) -> CGRect {
-            visibleRegion.offsetBy(dx: -translation.dx, dy: -translation.dy)
-                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        }
     }
 
     private struct Keyframe {
@@ -25,6 +20,9 @@ struct TrackingPreview {
     private let startTime: CMTime
     private let keyframes: [Keyframe]
     private let lossTime: CGFloat?
+    private let approachSpeed: ApproachSpeedCurve?
+
+    var canBalanceApproach: Bool { approachSpeed != nil }
 
     // Build the motion curve once on the async executor, before playback.
     static func prepare(result: TrackingResult, geometry: VideoGeometry) async throws -> Self {
@@ -44,7 +42,14 @@ struct TrackingPreview {
             let region = geometry.displayRect(fromSourcePixels: bounds.rect)
             recorded.append(Keyframe(time: time, center: CGPoint(x: region.midX, y: region.midY), size: region.size))
         }
-        return Self(startTime: start, keyframes: try smooth(recorded), lossTime: lossTime)
+        let keyframes = try smooth(recorded)
+        let approachSpeed = ApproachSpeedCurve(samples: keyframes.map { ($0.time, $0.size) })
+        return Self(startTime: start, keyframes: keyframes, lossTime: lossTime, approachSpeed: approachSpeed)
+    }
+
+    func playbackRate(at time: CMTime, strength: Double) -> Float {
+        guard time.isNumeric, let approachSpeed else { return 1 }
+        return approachSpeed.rate(at: CGFloat(CMTimeSubtract(time, startTime).seconds), strength: strength)
     }
 
     func frame(at time: CMTime, strength: Double) -> Frame? {
@@ -63,8 +68,8 @@ struct TrackingPreview {
         let position = position(at: elapsed)
         let offset = translation(from: position.center, to: anchor, amount: amount)
         let region = CGRect(
-            x: position.center.x - position.size.width / 2 + offset.dx,
-            y: position.center.y - position.size.height / 2 + offset.dy,
+            x: position.center.x - position.size.width / 2,
+            y: position.center.y - position.size.height / 2,
             width: position.size.width,
             height: position.size.height
         )
