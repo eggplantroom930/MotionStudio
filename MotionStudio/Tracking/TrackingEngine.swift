@@ -24,7 +24,7 @@ enum TrackingEngine {
             try Task.checkCancellation()
             let index = startFrame + samples.count
             let timestamp = timestamps[index]
-            let sample = try autoreleasepool { () throws -> TrackSample? in
+            let sample: TrackSample? = try autoreleasepool { () throws -> TrackSample? in
                 guard let frame = try decoder.next() else { throw MediaError.frameUnavailable }
                 guard frame.pts.isNumeric else { throw MediaError.invalidFrameTiming }
                 if index == startFrame && CMTimeCompare(frame.pts, timestamp) < 0 { return nil }
@@ -41,7 +41,7 @@ enum TrackingEngine {
                     )
                 }
 
-                let current = request.results?.first
+                let current = request.results?.first as? VNDetectedObjectObservation
                 let confidence = current?.confidence
                 let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
                 if let current, current.confidence >= minimumConfidence,
