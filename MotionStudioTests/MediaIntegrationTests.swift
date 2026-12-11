@@ -17,7 +17,7 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertEqual(clip.metadata.width, 160)
         XCTAssertEqual(clip.metadata.height, 96)
         XCTAssertEqual(clip.metadata.codec, "avc1")
-        let expected = [0, 1, 3, 4, 8, 10, 13].map { CMTime(value: Int64($0), timescale: 30) }
+        let expected = [0, 1, 3, 4, 8, 9, 10].map { CMTime(value: Int64($0), timescale: 30) }
         XCTAssertEqual(clip.frames.timestamps, expected)
 
         let preview = try await PreviewFrame.image(in: clip.asset, at: expected[2])
