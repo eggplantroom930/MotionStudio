@@ -3,6 +3,47 @@ import XCTest
 @testable import MotionStudio
 
 final class MediaIntegrationTests: XCTestCase {
+    func testSDRHDAndUHDExportsKeepRasterAndCFRPresentationTimes() async throws {
+        let cases = [
+            (name: "cfr-1080p30", width: 1920, height: 1080, fps: 30),
+            (name: "cfr-uhd30", width: 3840, height: 2160, fps: 30),
+            (name: "cfr-uhd60", width: 3840, height: 2160, fps: 60)
+        ]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for fixture in cases {
+            let clip = try await MediaImport.open(fixtureURL(named: fixture.name))
+            XCTAssertEqual(clip.metadata.width, fixture.width, fixture.name)
+            XCTAssertEqual(clip.metadata.height, fixture.height, fixture.name)
+            XCTAssertEqual(clip.metadata.bitsPerComponent, 8, fixture.name)
+            XCTAssertEqual(clip.metadata.colorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String)
+            XCTAssertEqual(clip.frames.timestamps, (0..<8).map { CMTime(value: Int64($0), timescale: Int32(fixture.fps)) })
+            let output = directory.appendingPathComponent(fixture.name + ".mov")
+            try await VideoPhotoExport.render(clip: clip, appearance: .init(plates: nil, cover: .mosaic, zoom: 1.05), to: output)
+        }
+    }
+
+    func testMain10SDRAndHLGAreIdentifiedAndEditedExportIsRejected() async throws {
+        for fixture in ["main10-sdr", "main10-hlg"] {
+            let clip = try await MediaImport.open(fixtureURL(named: fixture))
+            let formats = try await clip.track.load(.formatDescriptions)
+            let format = VideoFormat(try XCTUnwrap(formats.first))
+            XCTAssertEqual(clip.metadata.bitsPerComponent, 10, fixture)
+            XCTAssertEqual(format.isHDR, fixture == "main10-hlg", fixture)
+
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+            defer { try? FileManager.default.removeItem(at: output) }
+            do {
+                try await VideoPhotoExport.render(clip: clip, appearance: .init(plates: nil, cover: .mosaic, zoom: 1.05), to: output)
+                XCTFail("Edited export should reject \(fixture)")
+            } catch VideoPhotoExport.ExportError.unsupportedColor {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+            }
+        }
+    }
+
     func testImportPreviewAndDecodeKeepSourcePresentationTimes() async throws {
         let source = try fixtureURL(named: "uneven-pts")
         let originalBytes = try Data(contentsOf: source)

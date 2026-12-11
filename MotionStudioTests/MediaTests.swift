@@ -3,6 +3,27 @@ import XCTest
 @testable import MotionStudio
 
 final class MediaTests: XCTestCase {
+    func testCSVPreservesRationalPTSQuotedFilenameAndMissingValues() throws {
+        let metadata = VideoMetadata(
+            fileName: "실험, \"A\".mov", width: 6000, height: 4000, displayWidth: 6000, displayHeight: 4000,
+            durationSeconds: 1, nominalFrameRate: nil, codec: "hvc1", bitsPerComponent: 8,
+            colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil, hasAudio: true
+        )
+        let result = TrackingResult(source: metadata, termination: .targetLost, samples: [
+            TrackSample(frameIndex: 7, presentationTime: MediaTimestamp(CMTime(value: 1001, timescale: 30000)),
+                        state: .seed, bounds: PixelRect(CGRect(x: 12.5, y: 23, width: 3, height: 4)), confidence: nil),
+            TrackSample(frameIndex: 8, presentationTime: MediaTimestamp(CMTime(value: 1733, timescale: 30000)),
+                        state: .lost, bounds: nil, confidence: 0.25)
+        ])
+        let document = try TrackingDocument(result, format: .csv)
+        XCTAssertEqual(document.contentType, .commaSeparatedText)
+        let lines = try XCTUnwrap(String(data: document.data, encoding: .utf8)).components(separatedBy: "\r\n")
+        XCTAssertEqual(lines.count, 4)
+        XCTAssertTrue(lines[0].contains("pts_value,pts_timescale,pts_epoch"))
+        XCTAssertEqual(lines[1], #"1,encodedPixelsTopLeft,"실험, ""A"".mov",6000,4000,7,1001,30000,0,seed,12.5,23.0,3.0,4.0,,targetLost"#)
+        XCTAssertEqual(lines[2], #"1,encodedPixelsTopLeft,"실험, ""A"".mov",6000,4000,8,1733,30000,0,lost,,,,,0.25,targetLost"#)
+    }
+
     func testFrameIndexSortsDecodeOrderAndPreservesUnevenPresentationTimes() throws {
         let times = [0, 20, 47, 61].map { CMTime(value: Int64($0), timescale: 600) }
         let index = try FrameIndex([times[0], times[2], times[1], times[3]])

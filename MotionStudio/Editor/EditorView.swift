@@ -100,7 +100,7 @@ struct EditorView: View {
                 }
             }
         }
-        .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: exportName) { result in
+        .fileExporter(isPresented: $exporting, document: document, contentType: document?.contentType ?? .json, defaultFilename: exportName) { result in
             document = nil
             if case .failure(let error) = result { model.showError(error) }
         }
@@ -177,8 +177,12 @@ struct EditorView: View {
                 Label("동영상을 사진 앱에 저장", systemImage: "photo.badge.arrow.down")
             }
             .disabled(model.clip == nil)
-            Button(action: export) {
-                Label("추적 JSON 내보내기", systemImage: "doc")
+            Button { export(.json) } label: {
+                Label("추적 JSON 내보내기", systemImage: "doc.text")
+            }
+            .disabled(model.result == nil)
+            Button { export(.csv) } label: {
+                Label("추적 CSV 내보내기", systemImage: "tablecells")
             }
             .disabled(model.result == nil)
         } label: {
@@ -408,10 +412,10 @@ struct EditorView: View {
         return (name as NSString).deletingPathExtension + "-tracking"
     }
 
-    private func export() {
+    private func export(_ format: TrackingDocument.Format) {
         guard let result = model.result else { return }
         do {
-            document = try TrackingDocument(result)
+            document = try TrackingDocument(result, format: format)
             exporting = true
         } catch {
             model.showError(error)

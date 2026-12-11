@@ -83,6 +83,7 @@ enum MediaImport {
         guard duration.isFinite, duration > 0 else { throw MediaError.invalidFrameTiming }
         let hasAudio = try await !asset.loadTracks(withMediaType: .audio).isEmpty
         let frames = try FrameIndex.read(asset: asset, track: track, range: range)
+        let videoFormat = VideoFormat(format)
         let metadata = VideoMetadata(
             fileName: url.lastPathComponent,
             width: Int(dimensions.width),
@@ -91,11 +92,11 @@ enum MediaImport {
             displayHeight: Int(geometry.displaySize.height),
             durationSeconds: duration,
             nominalFrameRate: rate.isFinite && rate > 0 ? Double(rate) : nil,
-            codec: fourCC(CMFormatDescriptionGetMediaSubType(format)),
-            bitsPerComponent: (CMFormatDescriptionGetExtension(format, extensionKey: "BitsPerComponent" as CFString) as? NSNumber)?.intValue,
-            colorPrimaries: CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String,
-            transferFunction: CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String,
-            yCbCrMatrix: CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_YCbCrMatrix) as? String,
+            codec: videoFormat.codec,
+            bitsPerComponent: videoFormat.bitsPerComponent,
+            colorPrimaries: videoFormat.colorPrimaries,
+            transferFunction: videoFormat.transferFunction,
+            yCbCrMatrix: videoFormat.yCbCrMatrix,
             hasAudio: hasAudio
         )
         return VideoClip(
@@ -104,8 +105,4 @@ enum MediaImport {
         )
     }
 
-    private static func fourCC(_ value: FourCharCode) -> String {
-        let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> $0) }
-        return String(bytes: bytes, encoding: .ascii) ?? String(format: "0x%08X", value)
-    }
 }

@@ -8,8 +8,8 @@ settings:
     TARGETED_DEVICE_FAMILY: "2"
     SUPPORTS_MACCATALYST: NO
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
-    MARKETING_VERSION: "0.5.0"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "0.5.1"
+    CURRENT_PROJECT_VERSION: "7"
 targets:
   MotionStudio:
     type: application
@@ -37,6 +37,16 @@ targets:
       - path: MotionStudioTests/Fixtures/approaching-subject.mp4
         buildPhase: resources
       - path: MotionStudioTests/Fixtures/moving-plate.mp4
+        buildPhase: resources
+      - path: MotionStudioTests/Fixtures/cfr-1080p30.mp4
+        buildPhase: resources
+      - path: MotionStudioTests/Fixtures/cfr-uhd30.mp4
+        buildPhase: resources
+      - path: MotionStudioTests/Fixtures/cfr-uhd60.mp4
+        buildPhase: resources
+      - path: MotionStudioTests/Fixtures/main10-sdr.mp4
+        buildPhase: resources
+      - path: MotionStudioTests/Fixtures/main10-hlg.mp4
         buildPhase: resources
     dependencies:
       - target: MotionStudio
