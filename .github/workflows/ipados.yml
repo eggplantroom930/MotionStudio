@@ -28,41 +28,6 @@ jobs:
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen --version
           xcodegen generate
-      - name: Find iPad simulator
-        id: simulator
-        shell: bash
-        run: |
-          xcrun simctl list devices available --json | python3 -c '
-          import json, os, sys
-          runtimes = json.load(sys.stdin)["devices"]
-          for runtime in reversed(sorted(runtimes, key=lambda key: tuple(map(int, key.rsplit(".iOS-", 1)[1].split("-"))) if ".iOS-" in key else ())):
-              if ".iOS-" not in runtime:
-                  continue
-              for device in runtimes[runtime]:
-                  if device["isAvailable"] and device["name"].startswith("iPad"):
-                      with open(os.environ["GITHUB_OUTPUT"], "a") as result:
-                          print("udid=" + device["udid"], file=result)
-                      print(device["name"], runtime)
-                      sys.exit(0)
-          sys.exit("No available iPad simulator")'
-      - name: Run unit tests
-        run: |
-          set -o pipefail
-          xcodebuild test -project MotionStudio.xcodeproj -scheme MotionStudio \
-            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
-            -parallel-testing-enabled NO -derivedDataPath build/simulator \
-            -resultBundlePath build/MotionStudioTests.xcresult CODE_SIGNING_ALLOWED=NO \
-            | tee build-tests.log
-      - name: Upload test diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: MotionStudio-test-diagnostics
-          path: |
-            build-tests.log
-            build/MotionStudioTests.xcresult
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Build unsigned ARM64 app
         run: |
           xcodebuild build -project MotionStudio.xcodeproj -scheme MotionStudio \
@@ -80,3 +45,50 @@ jobs:
           path: build/MotionStudio.ipa
           if-no-files-found: error
           retention-days: 14
+      - name: Find iPad simulator
+        id: simulator
+        shell: bash
+        run: |
+          sdk_version="$(xcodebuild -version -sdk iphonesimulator SDKVersion)"
+          xcrun simctl list devices available --json | python3 -c '
+          import json, os, sys
+
+          sdk = tuple(map(int, sys.argv[1].split(".")))
+          runtimes = {}
+          for identifier, devices in json.load(sys.stdin)["devices"].items():
+              if ".iOS-" in identifier:
+                  version = tuple(map(int, identifier.rsplit(".iOS-", 1)[1].split("-")))
+                  runtimes[version] = (identifier, devices)
+
+          def preference(version):
+              return version == sdk, version[0] == sdk[0], version
+
+          for version in sorted(runtimes, key=preference, reverse=True):
+              runtime, devices = runtimes[version]
+              for device in devices:
+                  if device["isAvailable"] and device["name"].startswith("iPad"):
+                      with open(os.environ["GITHUB_OUTPUT"], "a") as result:
+                          print("udid=" + device["udid"], file=result)
+                      print(device["name"], runtime)
+                      sys.exit(0)
+          sys.exit("No available iPad simulator")' "$sdk_version"
+      - name: Run unit tests
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          xcodebuild test -project MotionStudio.xcodeproj -scheme MotionStudio \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            -parallel-testing-enabled NO -derivedDataPath build/simulator \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 60 \
+            -resultBundlePath build/MotionStudioTests.xcresult CODE_SIGNING_ALLOWED=NO \
+            | tee build-tests.log
+      - name: Upload test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotionStudio-test-diagnostics
+          path: |
+            build-tests.log
+            build/MotionStudioTests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
