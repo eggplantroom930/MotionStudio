@@ -19,12 +19,13 @@ final class VideoDecoder {
     }
 
     func next() throws -> (pixels: CVPixelBuffer, pts: CMTime)? {
-        guard let sample = output.copyNextSampleBuffer() else {
-            guard reader.status == .completed else { throw reader.error ?? MediaError.readerFailed }
-            return nil
+        while let sample = output.copyNextSampleBuffer() {
+            if CMSampleBufferGetNumSamples(sample) == 0 { continue }
+            guard let pixels = CMSampleBufferGetImageBuffer(sample) else { throw MediaError.readerFailed }
+            return (pixels, CMSampleBufferGetPresentationTimeStamp(sample))
         }
-        guard let pixels = CMSampleBufferGetImageBuffer(sample) else { throw MediaError.readerFailed }
-        return (pixels, CMSampleBufferGetPresentationTimeStamp(sample))
+        guard reader.status == .completed else { throw reader.error ?? MediaError.readerFailed }
+        return nil
     }
 
     deinit {

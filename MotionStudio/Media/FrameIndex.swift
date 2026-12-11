@@ -4,12 +4,13 @@ struct FrameIndex {
     let timestamps: [CMTime]
 
     init(_ timestamps: [CMTime]) throws {
-        guard !timestamps.isEmpty, timestamps.allSatisfy({ $0.isNumeric }) else {
+        guard !timestamps.isEmpty else { throw MediaError.noPresentationFrames }
+        guard timestamps.allSatisfy({ $0.isNumeric }) else {
             throw MediaError.invalidFrameTiming
         }
         let sorted = timestamps.sorted { CMTimeCompare($0, $1) < 0 }
         guard !zip(sorted, sorted.dropFirst()).contains(where: { CMTimeCompare($0.0, $0.1) == 0 }) else {
-            throw MediaError.invalidFrameTiming
+            throw MediaError.duplicatePresentationTime
         }
         self.timestamps = sorted
     }
@@ -44,7 +45,17 @@ struct FrameIndex {
             try Task.checkCancellation()
             let batch: [CMTime]? = try autoreleasepool {
                 guard let sample = output.copyNextSampleBuffer() else { return nil }
-                return try sample.sampleTimingInfos().map(\.presentationTimeStamp)
+                let count = CMSampleBufferGetNumSamples(sample)
+                if count == 1 { return [CMSampleBufferGetPresentationTimeStamp(sample)] }
+
+                // Empty edit buffers contain no video frames. Multi-sample
+                // buffers need timing per sample, even with shared durations.
+                return try (0..<count).map { index in
+                    var timing = CMSampleTimingInfo()
+                    let status = CMSampleBufferGetSampleTimingInfo(sample, at: index, timingInfoOut: &timing)
+                    guard status == noErr else { throw MediaError.invalidFrameTiming }
+                    return timing.presentationTimeStamp
+                }
             }
             guard let batch else { break }
             guard batch.allSatisfy({ $0.isNumeric }) else { throw MediaError.invalidFrameTiming }

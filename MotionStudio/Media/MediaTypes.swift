@@ -41,6 +41,8 @@ enum MediaError: LocalizedError {
     case noVideo
     case multipleVideoTracks
     case unreadable
+    case noPresentationFrames
+    case duplicatePresentationTime
     case invalidFrameTiming
     case unsupportedGeometry
     case readerFailed
@@ -53,7 +55,9 @@ enum MediaError: LocalizedError {
         case .noVideo: "이 파일에 영상 트랙이 없습니다."
         case .multipleVideoTracks: "V1에서는 영상 트랙이 하나인 파일을 열 수 있습니다."
         case .unreadable: "이 기기에서 영상의 형식이나 코덱을 읽을 수 없습니다."
-        case .invalidFrameTiming: "프레임을 고유한 타임스탬프로 구분할 수 없습니다."
+        case .noPresentationFrames: "영상 트랙에 표시할 프레임이 없습니다."
+        case .duplicatePresentationTime: "영상 트랙에 같은 표시 시각을 가진 프레임이 있습니다."
+        case .invalidFrameTiming: "영상의 표시 시각 또는 길이를 읽을 수 없습니다."
         case .unsupportedGeometry: "영상 프레임 크기 또는 방향을 이 버전에서 처리할 수 없습니다."
         case .readerFailed: "프레임을 읽는 중 디코더가 중단되었습니다."
         case .frameUnavailable: "선택한 타임스탬프의 프레임을 확인할 수 없습니다."
