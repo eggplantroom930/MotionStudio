@@ -24,7 +24,7 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertEqual(preview.width, 160)
         XCTAssertEqual(preview.height, 96)
 
-        let decoder = try VideoDecoder(clip: clip, start: expected[2])
+        let decoder = try VideoDecoder(asset: clip.asset, track: clip.track, start: expected[2])
         var decoded: [CMTime] = []
         while let frame = try autoreleasepool(invoking: { try decoder.next() }) {
             if CMTimeCompare(frame.pts, expected[2]) >= 0 {

@@ -1,14 +1,14 @@
 import AVFoundation
 import CoreVideo
 
-/// A sequential source-resolution decoder used by the analysis pipeline.
+/// A sequential source-resolution decoder for indexing and analysis.
 final class VideoDecoder {
     private let reader: AVAssetReader
     private let output: AVAssetReaderTrackOutput
 
-    init(clip: VideoClip, start: CMTime) throws {
-        reader = try AVAssetReader(asset: clip.asset)
-        output = AVAssetReaderTrackOutput(track: clip.track, outputSettings: [
+    init(asset: AVAsset, track: AVAssetTrack, start: CMTime) throws {
+        reader = try AVAssetReader(asset: asset)
+        output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ])
         output.alwaysCopiesSampleData = false

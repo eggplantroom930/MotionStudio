@@ -13,7 +13,7 @@ enum TrackingEngine {
 
         let region = clip.geometry.visionRect(fromDisplayRect: displayRegion)
         guard !region.isEmpty else { throw MediaError.unsupportedGeometry }
-        let decoder = try VideoDecoder(clip: clip, start: timestamps[startFrame])
+        let decoder = try VideoDecoder(asset: clip.asset, track: clip.track, start: timestamps[startFrame])
         let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize)
         let handler = VNSequenceRequestHandler()
         let total = timestamps.count - startFrame

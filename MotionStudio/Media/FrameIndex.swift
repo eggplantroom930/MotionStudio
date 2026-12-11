@@ -30,40 +30,19 @@ struct FrameIndex {
     }
 
     static func read(asset: AVAsset, track: AVAssetTrack, range: CMTimeRange) throws -> FrameIndex {
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { throw MediaError.unreadable }
-        reader.add(output)
-        guard reader.startReading() else { throw reader.error ?? MediaError.readerFailed }
-        defer {
-            if reader.status == .reading { reader.cancelReading() }
-        }
-
+        // Compressed samples can be timestamped in the media timeline before
+        // the container's edit list. Decoded samples match playback and seek.
+        let decoder = try VideoDecoder(asset: asset, track: track, start: range.start)
         var timestamps: [CMTime] = []
         while true {
             try Task.checkCancellation()
-            let batch: [CMTime]? = try autoreleasepool {
-                guard let sample = output.copyNextSampleBuffer() else { return nil }
-                let count = CMSampleBufferGetNumSamples(sample)
-                if count == 0 { return [] }
-                let presentation = CMSampleBufferGetOutputPresentationTimeStamp(sample)
-                if count == 1 { return [presentation] }
-
-                // Apply the buffer's output timing adjustment to each sample.
-                let offset = CMTimeSubtract(presentation, CMSampleBufferGetPresentationTimeStamp(sample))
-                return try (0..<count).map { index in
-                    var timing = CMSampleTimingInfo()
-                    let status = CMSampleBufferGetSampleTimingInfo(sample, at: index, timingInfoOut: &timing)
-                    guard status == noErr else { throw MediaError.invalidFrameTiming }
-                    return CMTimeAdd(timing.presentationTimeStamp, offset)
-                }
+            let timestamp = try autoreleasepool {
+                try decoder.next()?.pts
             }
-            guard let batch else { break }
-            guard batch.allSatisfy({ $0.isNumeric }) else { throw MediaError.invalidFrameTiming }
-            timestamps.append(contentsOf: batch.filter { range.containsTime($0) })
+            guard let timestamp else { break }
+            guard timestamp.isNumeric else { throw MediaError.invalidFrameTiming }
+            if range.containsTime(timestamp) { timestamps.append(timestamp) }
         }
-        guard reader.status == .completed else { throw reader.error ?? MediaError.readerFailed }
         return try FrameIndex(timestamps)
     }
 }
