@@ -40,13 +40,19 @@ struct TrackingResult: Codable, Equatable {
     }
 
     var hasTrackedFrames: Bool {
-        samples.dropFirst().first?.state == .tracked
+        samples.dropFirst().contains { $0.state == .tracked }
     }
 
     func sample(at frameIndex: Int) -> TrackSample? {
         guard let first = samples.first else { return nil }
         let offset = frameIndex - first.frameIndex
         return samples.indices.contains(offset) ? samples[offset] : nil
+    }
+
+    func replacingSuffix(with correction: TrackingResult) -> TrackingResult {
+        guard let start = correction.samples.first?.frameIndex, sample(at: start) != nil else { return correction }
+        return TrackingResult(source: source, termination: correction.termination,
+                              samples: Array(samples.prefix { $0.frameIndex < start }) + correction.samples)
     }
 }
 

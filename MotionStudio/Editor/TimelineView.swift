@@ -56,7 +56,7 @@ struct TimelineView: View {
                         : "프레임 \(first.frameIndex + 1)부터 \(last.frameIndex + 1)까지 추적")
             }
         }
-        .disabled(model.clip == nil || model.isTracking || model.isImporting)
+        .disabled(model.clip == nil || model.isBusy)
         .padding(12)
         .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 8))
     }

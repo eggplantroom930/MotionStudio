@@ -11,7 +11,12 @@ final class EditorModel: ObservableObject {
     @Published private(set) var selection: CGRect?
     @Published private(set) var result: TrackingResult?
     @Published private(set) var trackingPreview: TrackingPreview?
+    @Published private(set) var correctingFrame: Int?
     @Published private(set) var progress: TrackingProgress?
+    @Published private(set) var plateProgress: TrackingProgress?
+    @Published private(set) var plateMasks: PlateTrackResult?
+    @Published var plateCover: PlateCover = .mosaic
+    @Published private(set) var isSavingMovie = false
     @Published private(set) var isImporting = false
     @Published private(set) var isPlaying = false
     @Published var isSubjectLockEnabled = true
@@ -27,16 +32,19 @@ final class EditorModel: ObservableObject {
     private var trackingTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var playbackTask: Task<Void, Never>?
+    private var plateTask: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
 
     var isTracking: Bool { progress != nil }
-    var canSelect: Bool { preview != nil && !isPlaying && !isTracking && !isImporting }
+    var isBusy: Bool { isTracking || isImporting || plateProgress != nil || isSavingMovie }
+    var canSelect: Bool { preview != nil && !isPlaying && !isBusy }
     var currentTime: CMTime? { clip?.frames.timestamps[frameIndex] }
 
     var currentSample: TrackSample? { result?.sample(at: frameIndex) }
     var effectiveLockStrength: Double { isSubjectLockEnabled ? subjectLockStrength : 0 }
 
     func importVideo(_ load: () async throws -> VideoClip) async {
-        guard !isImporting, !isTracking else { return }
+        guard !isBusy else { return }
         pause()
         isImporting = true
         defer { isImporting = false }
@@ -52,7 +60,9 @@ final class EditorModel: ObservableObject {
             frameIndex = 0
             selection = nil
             result = nil
+            correctingFrame = nil
             trackingPreview = nil
+            plateMasks = nil
             previewZoom = 1
             status = "미리보기에서 피사체를 탭하거나 영역을 드래그하세요."
             loadPreview()
@@ -79,28 +89,42 @@ final class EditorModel: ObservableObject {
         let sample = currentSample?.bounds != nil ? currentSample : result.samples.first
         guard let sample, let bounds = sample.bounds else { return }
         seek(to: sample.frameIndex)
+        correctingFrame = nil
         selection = clip.geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
         status = "영역을 조정한 뒤 정방향 추적을 다시 시작하세요."
     }
 
+    func startCorrection() {
+        guard canSelect, let clip, let result, currentSample != nil else { return }
+        correctingFrame = frameIndex
+        if selection == nil, let bounds = currentSample?.bounds ?? result.sample(at: frameIndex - 1)?.bounds {
+            selection = clip.geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
+        }
+        status = "현재 프레임의 영역을 고친 뒤 수정 적용을 누르세요."
+    }
+
     func resetSubject() {
-        guard !isImporting, !isTracking, clip != nil else { return }
+        guard !isBusy, clip != nil else { return }
         pause()
         selection = nil
         result = nil
+        correctingFrame = nil
         trackingPreview = nil
         status = "피사체를 초기화했습니다. 새 영역을 선택하세요."
     }
 
     func seek(to index: Int) {
-        guard !isImporting, !isTracking, let clip else { return }
+        guard !isBusy, let clip else { return }
         let target = min(max(0, index), clip.frames.timestamps.count - 1)
         if isPlaying {
             stopPlayback()
         } else if target == frameIndex {
             return
         }
-        if target != frameIndex { selection = nil }
+        if target != frameIndex {
+            selection = nil
+            correctingFrame = nil
+        }
         frameIndex = target
         loadPreview()
     }
@@ -110,8 +134,9 @@ final class EditorModel: ObservableObject {
             pause()
             return
         }
-        guard !isImporting, !isTracking, let clip, let currentTime else { return }
+        guard !isBusy, let clip, let currentTime else { return }
         selection = nil
+        correctingFrame = nil
         let target = frameIndex == clip.frames.timestamps.count - 1 ? clip.frames.timestamps[0] : currentTime
         isPlaying = true
         previewTask?.cancel()
@@ -179,10 +204,12 @@ final class EditorModel: ObservableObject {
         preview = nil
         previewError = nil
         guard let clip, let currentTime else { return }
+        let masks = plateMasks?.masks(at: frameIndex) ?? []
+        let cover = plateCover
         previewLoading = true
         previewTask = Task {
             do {
-                let image = try await PreviewFrame.image(in: clip.asset, at: currentTime)
+                let image = try await PreviewFrame.image(in: clip.asset, at: currentTime, masks: masks, cover: cover)
                 guard !Task.isCancelled else { return }
                 preview = image
             } catch {
@@ -196,6 +223,7 @@ final class EditorModel: ObservableObject {
     func beginTracking() {
         guard canSelect, let clip, let selection else { return }
         let start = frameIndex
+        let prefix = correctingFrame == start ? result : nil
         progress = TrackingProgress(processed: 0, total: clip.frames.timestamps.count - start)
         status = "선택 영역을 분석하는 중입니다."
         trackingTask = Task {
@@ -204,15 +232,19 @@ final class EditorModel: ObservableObject {
                 trackingTask = nil
             }
             do {
-                let next = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection) {
+                let tracked = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection) {
                     self.progress = $0
                 }
+                let next = prefix?.replacingSuffix(with: tracked) ?? tracked
                 let motion = try await TrackingPreview.prepare(result: next, geometry: clip.geometry)
                 try Task.checkCancellation()
                 result = next
                 trackingPreview = motion
                 self.selection = nil
-                if next.samples.count == 1 {
+                correctingFrame = nil
+                if prefix != nil, tracked.termination == .endOfClip {
+                    status = "수정 프레임부터 다시 추적했습니다."
+                } else if tracked.samples.count == 1 {
                     status = "선택한 시점 이후에 추적할 프레임이 없습니다."
                 } else if !next.hasTrackedFrames {
                     status = "다음 프레임에서 피사체를 추적하지 못했습니다. 시작 프레임 또는 영역을 바꿔 보세요."
@@ -232,6 +264,105 @@ final class EditorModel: ObservableObject {
 
     func cancelTracking() {
         trackingTask?.cancel()
+    }
+
+    func scanPlates(manual: Bool = false) {
+        guard let clip, !isBusy else { return }
+        let region = manual ? selection : nil
+        if manual, region == nil { return }
+        pause()
+        let start = manual ? frameIndex : 0
+        plateProgress = TrackingProgress(processed: 0, total: clip.frames.timestamps.count - start)
+        status = manual ? "지정한 가림 영역을 추적하는 중입니다." : "영상에서 번호판을 찾는 중입니다."
+        plateTask = Task {
+            defer {
+                plateProgress = nil
+                plateTask = nil
+            }
+            do {
+                let masks: PlateTrackResult
+                if let region {
+                    let manual = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: region) {
+                        self.plateProgress = $0
+                    }
+                    let existing = plateMasks ?? PlateTrackResult(regions: Array(repeating: [], count: clip.frames.timestamps.count))
+                    masks = existing.adding(manual, geometry: clip.geometry)
+                } else {
+                    masks = try await PlateTracker.scan(clip: clip) { self.plateProgress = $0 }
+                }
+                try Task.checkCancellation()
+                plateMasks = masks
+                refreshPlateCover()
+                status = masks.hasDetections
+                    ? "가려진 영상을 재생해 확인하세요. 빠진 영역은 직접 추가할 수 있습니다."
+                    : "번호판을 찾지 못했습니다. 가릴 영역을 선택한 뒤 직접 추가하세요."
+            } catch is CancellationError {
+                status = "번호판 추적을 취소했습니다."
+            } catch {
+                status = "번호판 추적 중 오류가 발생했습니다."
+                showError(error)
+            }
+        }
+    }
+
+    func cancelPlateScan() {
+        plateTask?.cancel()
+    }
+
+    func clearPlateMasks() {
+        guard !isBusy else { return }
+        plateMasks = nil
+        refreshPlateCover()
+        status = "번호판 가림을 초기화했습니다."
+    }
+
+    func refreshPlateCover() {
+        guard let clip, let item = player.currentItem else { return }
+        if let masks = plateMasks, masks.hasDetections {
+            item.videoComposition = VideoPhotoExport.composition(
+                clip: clip, appearance: .init(plates: masks, cover: plateCover)
+            )
+        } else {
+            item.videoComposition = nil
+        }
+        if !isPlaying { loadPreview() }
+    }
+
+    func saveMovieToPhotos() {
+        guard let clip, !isBusy else { return }
+        pause()
+        isSavingMovie = true
+        status = "사진 앱에 저장할 영상을 준비하는 중입니다."
+        let appearance = VideoPhotoExport.Appearance(
+            plates: plateMasks, cover: plateCover, tracking: trackingPreview,
+            lockStrength: effectiveLockStrength, zoom: previewZoom
+        )
+        let hasEdits = appearance.plates?.hasDetections == true || appearance.zoom != 1
+            || (appearance.tracking != nil && appearance.lockStrength > 0)
+        saveTask = Task {
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+            defer {
+                try? FileManager.default.removeItem(at: output)
+                isSavingMovie = false
+                saveTask = nil
+            }
+            do {
+                try await PhotoLibrarySave.authorize()
+                if hasEdits { try await VideoPhotoExport.render(clip: clip, appearance: appearance, to: output) }
+                try Task.checkCancellation()
+                try await PhotoLibrarySave.save(hasEdits ? output : clip.asset.url, type: .video)
+                status = "사진 앱에 영상을 저장했습니다."
+            } catch is CancellationError {
+                status = "영상 저장을 취소했습니다."
+            } catch {
+                status = "영상 저장 중 오류가 발생했습니다."
+                showError(error)
+            }
+        }
+    }
+
+    func cancelMovieSave() {
+        saveTask?.cancel()
     }
 
     func showError(_ error: Error) {

@@ -1,4 +1,5 @@
 import CoreGraphics
+import ImageIO
 
 // Editor rectangles have a top-left origin in the oriented preview.
 // Vision rectangles have a bottom-left origin in the encoded raster.
@@ -40,6 +41,13 @@ struct VideoGeometry {
 
     func displayRect(fromSourcePixels rect: CGRect) -> CGRect {
         rect.applying(encodedToDisplay).applying(scale(from: displaySize))
+    }
+
+    var exifOrientation: CGImagePropertyOrientation {
+        if encodedToDisplay.a == 1 { return encodedToDisplay.d == 1 ? .up : .downMirrored }
+        if encodedToDisplay.a == -1 { return encodedToDisplay.d == -1 ? .down : .upMirrored }
+        if encodedToDisplay.b == 1 { return encodedToDisplay.c == -1 ? .right : .leftMirrored }
+        return encodedToDisplay.c == 1 ? .left : .rightMirrored
     }
 
     private var unitRect: CGRect { CGRect(x: 0, y: 0, width: 1, height: 1) }
