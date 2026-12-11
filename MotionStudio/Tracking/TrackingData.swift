@@ -1,0 +1,46 @@
+import CoreGraphics
+
+struct PixelRect: Codable, Equatable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+
+    init(_ rect: CGRect) {
+        x = Double(rect.minX)
+        y = Double(rect.minY)
+        width = Double(rect.width)
+        height = Double(rect.height)
+    }
+
+    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+}
+
+struct TrackSample: Codable, Equatable {
+    enum State: String, Codable { case seed, tracked, lost }
+
+    let frameIndex: Int
+    let presentationTime: MediaTimestamp
+    let state: State
+    let bounds: PixelRect?
+    let confidence: Float?
+}
+
+struct TrackingResult: Codable, Equatable {
+    enum Termination: String, Codable { case endOfClip, targetLost }
+
+    let schemaVersion = 1
+    let coordinateSpace = "encodedPixelsTopLeft"
+    let source: VideoMetadata
+    let termination: Termination
+    let samples: [TrackSample]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, coordinateSpace, source, termination, samples
+    }
+}
+
+struct TrackingProgress {
+    let processed: Int
+    let total: Int
+}

@@ -1,0 +1,82 @@
+name: Build iPadOS IPA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipados-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+          xcodegen generate
+      - name: Find iPad simulator
+        id: simulator
+        shell: bash
+        run: |
+          xcrun simctl list devices available --json | python3 -c '
+          import json, os, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          for runtime in reversed(sorted(runtimes, key=lambda key: tuple(map(int, key.rsplit(".iOS-", 1)[1].split("-"))) if ".iOS-" in key else ())):
+              if ".iOS-" not in runtime:
+                  continue
+              for device in runtimes[runtime]:
+                  if device["isAvailable"] and device["name"].startswith("iPad"):
+                      with open(os.environ["GITHUB_OUTPUT"], "a") as result:
+                          print("udid=" + device["udid"], file=result)
+                      print(device["name"], runtime)
+                      sys.exit(0)
+          sys.exit("No available iPad simulator")'
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test -project MotionStudio.xcodeproj -scheme MotionStudio \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            -parallel-testing-enabled NO -derivedDataPath build/simulator \
+            -resultBundlePath build/MotionStudioTests.xcresult CODE_SIGNING_ALLOWED=NO \
+            | tee build-tests.log
+      - name: Upload test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotionStudio-test-diagnostics
+          path: |
+            build-tests.log
+            build/MotionStudioTests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Build unsigned ARM64 app
+        run: |
+          xcodebuild build -project MotionStudio.xcodeproj -scheme MotionStudio \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build/device ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          app=build/device/Build/Products/Release-iphoneos/MotionStudio.app
+          test "$(lipo -archs "$app/MotionStudio")" = arm64
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/_CodeSignature"
+          scripts/package-ipa.sh "$app" build/MotionStudio.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotionStudio.ipa
+          path: build/MotionStudio.ipa
+          if-no-files-found: error
+          retention-days: 14

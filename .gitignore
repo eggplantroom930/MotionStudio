@@ -1,0 +1,6 @@
+.DS_Store
+MotionStudio.xcodeproj/
+DerivedData/
+build/
+build-tests.log
+*.ipa

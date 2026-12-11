@@ -1,0 +1,121 @@
+import AVFoundation
+import SwiftUI
+
+struct Viewer: View {
+    @ObservedObject var model: EditorModel
+    let openVideo: () -> Void
+    @State private var dragRegion: CGRect?
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let clip = model.clip {
+                let size = fittedSize(clip.geometry.displaySize, in: geometry.size)
+                ZStack {
+                    if model.isPlaying {
+                        PlayerSurface(player: model.player)
+                    } else if let frame = model.preview {
+                        Image(decorative: frame, scale: 1)
+                            .resizable()
+                            .accessibilityLabel("영상 프레임")
+
+                        if let region = dragRegion ?? model.overlayRegion {
+                            RegionOutline(region: region, size: size, isSelection: model.selection != nil || dragRegion != nil)
+                        }
+                        if model.canSelect {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .gesture(selectionGesture(in: size))
+                                .accessibilityHidden(true)
+                        }
+                    } else if model.previewLoading {
+                        ProgressView("프레임 읽는 중")
+                    } else if let error = model.previewError {
+                        ContentUnavailableView("프레임을 열 수 없습니다", systemImage: "exclamationmark.triangle", description: Text(error))
+                    }
+                }
+                .frame(width: size.width, height: size.height)
+                .clipped()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.isImporting {
+                ProgressView("영상을 복사하고 프레임을 확인하는 중")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("영상 열기", systemImage: "film.stack")
+                } description: {
+                    Text("파일 앱에서 MOV 또는 MP4 영상을 선택하세요.")
+                } actions: {
+                    Button("파일에서 가져오기", action: openVideo)
+                        .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(.black.opacity(0.72))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func selectionGesture(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { dragRegion = region(from: $0, in: size) }
+            .onEnded {
+                model.select(region(from: $0, in: size))
+                dragRegion = nil
+            }
+    }
+
+    private func region(from drag: DragGesture.Value, in size: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let start = drag.startLocation
+        let end = drag.location
+        let frame = CGRect(origin: .zero, size: size)
+        let rect: CGRect
+        if abs(end.x - start.x) < 12 || abs(end.y - start.y) < 12 {
+            let edge = min(size.width, size.height) * 0.16
+            rect = CGRect(x: start.x - edge / 2, y: start.y - edge / 2, width: edge, height: edge)
+        } else {
+            rect = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                          width: abs(end.x - start.x), height: abs(end.y - start.y))
+        }
+        return rect.intersection(frame).applying(CGAffineTransform(scaleX: 1 / size.width, y: 1 / size.height))
+    }
+
+    private func fittedSize(_ source: CGSize, in available: CGSize) -> CGSize {
+        let scale = min(available.width / source.width, available.height / source.height)
+        return CGSize(width: source.width * scale, height: source.height * scale)
+    }
+}
+
+private struct RegionOutline: View {
+    let region: CGRect
+    let size: CGSize
+    let isSelection: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2)
+            .stroke(isSelection ? Color.yellow : EditorPalette.accent, lineWidth: 2)
+            .frame(width: region.width * size.width, height: region.height * size.height)
+            .position(x: region.midX * size.width, y: region.midY * size.height)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerView {
+        let view = PlayerView()
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ view: PlayerView, context: Context) {
+        view.playerLayer.player = player
+    }
+
+    final class PlayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+}
