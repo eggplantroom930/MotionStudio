@@ -4,7 +4,7 @@ import XCTest
 
 final class MediaIntegrationTests: XCTestCase {
     func testImportPreviewAndDecodeKeepSourcePresentationTimes() async throws {
-        let source = try fixtureURL()
+        let source = try fixtureURL(named: "uneven-pts")
         let originalBytes = try Data(contentsOf: source)
         let clip = try await MediaImport.open(source)
 
@@ -35,7 +35,7 @@ final class MediaIntegrationTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        let fixture = try fixtureURL()
+        let fixture = try fixtureURL(named: "uneven-pts")
         let deliveredFile = directory.appendingPathComponent("Selected Video.mp4")
         try FileManager.default.copyItem(at: fixture, to: deliveredFile)
         var staged: MediaImport.StagedVideo? = try MediaImport.stage(deliveredFile)
@@ -51,12 +51,26 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: clip.asset.url), try Data(contentsOf: fixture))
     }
 
-    private func fixtureURL() throws -> URL {
+    func testTrackingFollowsMovingSubjectFromSelectedFrame() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "moving-subject"))
+        let start = 3
+        let selection = CGRect(x: 70.0 / 256, y: 48.0 / 160, width: 64.0 / 256, height: 64.0 / 160)
+        let result = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection) { _ in }
+
+        XCTAssertEqual(result.termination, .endOfClip)
+        XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.dropFirst(start).map(MediaTimestamp.init))
+        let first = try XCTUnwrap(result.samples.first?.bounds)
+        let last = try XCTUnwrap(result.samples.last?.bounds)
+        XCTAssertEqual(last.rect.midX - first.rect.midX, 24, accuracy: 8)
+        XCTAssertEqual(last.rect.midY, first.rect.midY, accuracy: 8)
+    }
+
+    private func fixtureURL(named name: String) throws -> URL {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module
         #else
         let bundle = Bundle(for: Self.self)
         #endif
-        return try XCTUnwrap(bundle.url(forResource: "uneven-pts", withExtension: "mp4"))
+        return try XCTUnwrap(bundle.url(forResource: name, withExtension: "mp4"))
     }
 }

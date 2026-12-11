@@ -38,6 +38,16 @@ struct TrackingResult: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case schemaVersion, coordinateSpace, source, termination, samples
     }
+
+    var hasTrackedFrames: Bool {
+        samples.dropFirst().first?.state == .tracked
+    }
+
+    func sample(at frameIndex: Int) -> TrackSample? {
+        guard let first = samples.first else { return nil }
+        let offset = frameIndex - first.frameIndex
+        return samples.indices.contains(offset) ? samples[offset] : nil
+    }
 }
 
 struct TrackingProgress {

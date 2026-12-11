@@ -176,6 +176,25 @@ struct EditorView: View {
                 Button("추적 취소", role: .cancel, action: model.cancelTracking)
                     .buttonStyle(.bordered)
             }
+
+            if model.result?.hasTrackedFrames == true {
+                Divider()
+                Toggle("피사체 고정", isOn: $model.isSubjectLockEnabled)
+                    .disabled(model.isTracking || model.isImporting)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("보정 강도")
+                        Spacer()
+                        Text(model.subjectLockStrength.formatted(.percent.precision(.fractionLength(0))))
+                            .monospacedDigit()
+                    }
+                    .font(.subheadline)
+                    Slider(value: $model.subjectLockStrength, in: 0...1, step: 0.01)
+                        .accessibilityLabel("보정 강도")
+                        .accessibilityValue(model.subjectLockStrength.formatted(.percent.precision(.fractionLength(0))))
+                }
+                .disabled(!model.isSubjectLockEnabled || model.isTracking || model.isImporting)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)

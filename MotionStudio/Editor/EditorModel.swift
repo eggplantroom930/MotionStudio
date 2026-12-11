@@ -13,6 +13,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var progress: TrackingProgress?
     @Published private(set) var isImporting = false
     @Published private(set) var isPlaying = false
+    @Published var isSubjectLockEnabled = true
+    @Published var subjectLockStrength = 1.0
     @Published var errorMessage: String?
     @Published private(set) var status = "영상을 열어 시작하세요."
 
@@ -25,16 +27,12 @@ final class EditorModel: ObservableObject {
     var canSelect: Bool { preview != nil && !isPlaying && !isTracking && !isImporting }
     var currentTime: CMTime? { clip?.frames.timestamps[frameIndex] }
 
-    var currentSample: TrackSample? {
-        guard let samples = result?.samples, let first = samples.first else { return nil }
-        let offset = frameIndex - first.frameIndex
-        return samples.indices.contains(offset) ? samples[offset] : nil
-    }
+    var currentSample: TrackSample? { result?.sample(at: frameIndex) }
+    var effectiveLockStrength: Double { isSubjectLockEnabled ? subjectLockStrength : 0 }
 
-    var overlayRegion: CGRect? {
-        if let selection { return selection }
-        guard let bounds = currentSample?.bounds, let clip else { return nil }
-        return clip.geometry.displayRect(fromSourcePixels: bounds.rect)
+    var trackingPreview: TrackingPreview? {
+        guard let result, let clip else { return nil }
+        return TrackingPreview(result: result, geometry: clip.geometry)
     }
 
     func importVideo(_ load: () async throws -> VideoClip) async {
@@ -167,9 +165,15 @@ final class EditorModel: ObservableObject {
                 try Task.checkCancellation()
                 result = next
                 self.selection = nil
-                status = next.termination == .targetLost
-                    ? "피사체를 놓친 프레임에서 추적을 멈췄습니다."
-                    : "영상 끝까지 추적했습니다."
+                if next.samples.count == 1 {
+                    status = "선택한 시점 이후에 추적할 프레임이 없습니다."
+                } else if !next.hasTrackedFrames {
+                    status = "다음 프레임에서 피사체를 추적하지 못했습니다. 시작 프레임 또는 영역을 바꿔 보세요."
+                } else if next.termination == .targetLost {
+                    status = "피사체를 놓친 지점까지 추적했습니다. 재생해서 결과를 확인하세요."
+                } else {
+                    status = "추적을 완료했습니다. 재생해서 결과를 확인하세요."
+                }
             } catch is CancellationError {
                 status = "추적을 취소했습니다."
             } catch {

@@ -14,21 +14,27 @@ struct Viewer: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let clip = model.clip {
                 let size = fittedSize(clip.geometry.displaySize, in: geometry.size)
+                let tracking = model.trackingPreview
+                let strength = model.effectiveLockStrength
                 ZStack {
                     if model.isPlaying {
-                        PlayerSurface(player: model.player)
+                        PlayerSurface(player: model.player, frames: clip.frames, tracking: tracking, strength: strength)
                     } else if let frame = model.preview {
+                        let trackingFrame = tracking?.frame(at: model.frameIndex, strength: strength)
+                        let translation = trackingFrame?.translation ?? .zero
+                        let visibleSelection = model.selection?.offsetBy(dx: translation.dx, dy: translation.dy)
                         Image(decorative: frame, scale: 1)
                             .resizable()
+                            .offset(x: translation.dx * size.width, y: translation.dy * size.height)
                             .accessibilityLabel("영상 프레임")
 
-                        if let region = dragRegion ?? model.overlayRegion {
+                        if let region = dragRegion ?? visibleSelection ?? trackingFrame?.region {
                             RegionOutline(region: region, size: size, isSelection: model.selection != nil || dragRegion != nil)
                         }
                         if model.canSelect {
                             Color.clear
                                 .contentShape(Rectangle())
-                                .gesture(selectionGesture(in: size))
+                                .gesture(selectionGesture(in: size, trackingFrame: trackingFrame))
                                 .accessibilityHidden(true)
                         }
                     } else if model.previewLoading {
@@ -56,13 +62,14 @@ struct Viewer: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private func selectionGesture(in size: CGSize) -> some Gesture {
+    private func selectionGesture(in size: CGSize, trackingFrame: TrackingPreview.Frame?) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .updating($dragRegion) { drag, region, _ in
                 region = self.region(from: drag, in: size)
             }
             .onEnded {
-                model.select(region(from: $0, in: size))
+                let visible = region(from: $0, in: size)
+                model.select(trackingFrame?.sourceRegion(for: visible) ?? visible)
             }
     }
 
@@ -99,25 +106,5 @@ private struct RegionOutline: View {
             .frame(width: region.width * size.width, height: region.height * size.height)
             .position(x: region.midX * size.width, y: region.midY * size.height)
             .accessibilityHidden(true)
-    }
-}
-
-private struct PlayerSurface: UIViewRepresentable {
-    let player: AVPlayer
-
-    func makeUIView(context: Context) -> PlayerView {
-        let view = PlayerView()
-        view.playerLayer.videoGravity = .resizeAspect
-        view.playerLayer.player = player
-        return view
-    }
-
-    func updateUIView(_ view: PlayerView, context: Context) {
-        view.playerLayer.player = player
-    }
-
-    final class PlayerView: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 }

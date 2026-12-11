@@ -8,8 +8,8 @@ settings:
     TARGETED_DEVICE_FAMILY: "2"
     SUPPORTS_MACCATALYST: NO
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "3"
 targets:
   MotionStudio:
     type: application
@@ -30,6 +30,8 @@ targets:
       - path: MotionStudioTests
         excludes: [Fixtures]
       - path: MotionStudioTests/Fixtures/uneven-pts.mp4
+        buildPhase: resources
+      - path: MotionStudioTests/Fixtures/moving-subject.mp4
         buildPhase: resources
     dependencies:
       - target: MotionStudio
