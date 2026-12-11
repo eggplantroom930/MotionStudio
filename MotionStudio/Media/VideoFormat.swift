@@ -12,7 +12,7 @@ struct VideoFormat: Equatable {
         let subtype = CMFormatDescriptionGetMediaSubType(description)
         let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: subtype >> $0) }
         let codec = String(bytes: bytes, encoding: .ascii) ?? String(format: "0x%08X", subtype)
-        let extensions = CMFormatDescriptionGetExtensions(description) as NSDictionary
+        let extensions = CMFormatDescriptionGetExtensions(description).map { $0 as NSDictionary } ?? NSDictionary()
         let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] as? [String: Data]
         let depth = (extensions[kCMFormatDescriptionExtension_BitsPerComponent] as? NSNumber)?.intValue
         let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String
