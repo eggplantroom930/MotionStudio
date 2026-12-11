@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      ipad_simulator:
+        description: Also run tests on an iPad simulator
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,7 +50,13 @@ jobs:
           path: build/MotionStudio.ipa
           if-no-files-found: error
           retention-days: 14
+      - name: Run shared media tests on macOS
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          swift test --scratch-path build/host | tee build-host-tests.log
       - name: Find iPad simulator
+        if: ${{ inputs.ipad_simulator }}
         id: simulator
         shell: bash
         run: |
@@ -72,7 +83,8 @@ jobs:
                       print(device["name"], runtime)
                       sys.exit(0)
           sys.exit("No available iPad simulator")' "$sdk_version"
-      - name: Run unit tests
+      - name: Run iPad simulator tests
+        if: ${{ inputs.ipad_simulator }}
         timeout-minutes: 10
         run: |
           set -o pipefail
@@ -80,7 +92,7 @@ jobs:
             -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
             -parallel-testing-enabled NO -derivedDataPath build/simulator \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 60 \
-            -resultBundlePath build/MotionStudioTests.xcresult CODE_SIGNING_ALLOWED=NO \
+            -resultBundlePath build/MotionStudioTests.xcresult \
             | tee build-tests.log
       - name: Upload test diagnostics
         if: failure()
@@ -88,6 +100,7 @@ jobs:
         with:
           name: MotionStudio-test-diagnostics
           path: |
+            build-host-tests.log
             build-tests.log
             build/MotionStudioTests.xcresult
           if-no-files-found: ignore

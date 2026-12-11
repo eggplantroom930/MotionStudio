@@ -22,7 +22,9 @@ open MotionStudio.xcodeproj
 
 Xcode에서 `MotionStudio` 스킴과 iPad 시뮬레이터를 선택합니다. Run은 편집기를 실행하고 Test는 프레임 인덱스, 좌표 변환, JSON 계약과 VFR 파일의 가져오기·미리보기·디코딩을 검사합니다.
 
-GitHub Actions의 **Build iPadOS IPA**는 `main` push, `main` 대상 PR, 수동 실행을 지원합니다. 성공한 실행의 Artifacts에서 **MotionStudio.ipa**를 내려받고 ZIP 안의 `MotionStudio.ipa`를 iPad에서 SideStore로 엽니다. SideStore에서 무료 Apple 계정으로 다시 서명한 후 설치합니다. CI는 인증서, 프로비저닝 프로파일, 특수 권한 없이 ARM64 앱을 패키징합니다.
+macOS에서는 `swift test`로 같은 미디어·JSON 로직을 시뮬레이터 없이 검사할 수 있습니다.
+
+GitHub Actions의 **Build iPadOS IPA**는 `main` push, `main` 대상 PR, 수동 실행을 지원합니다. 기본 실행은 macOS 공유 로직 테스트를 수행합니다. 수동 실행에서 `ipad_simulator`를 선택하면 iPad 시뮬레이터 테스트도 수행합니다. 실행의 Artifacts에서 **MotionStudio.ipa**를 내려받고 ZIP 안의 `MotionStudio.ipa`를 iPad에서 SideStore로 엽니다. SideStore에서 무료 Apple 계정으로 다시 서명한 후 설치합니다. CI는 인증서, 프로비저닝 프로파일, 특수 권한 없이 ARM64 앱을 패키징합니다.
 
 로컬에서 동일한 장치 빌드를 생성하는 명령은 다음과 같습니다.
 

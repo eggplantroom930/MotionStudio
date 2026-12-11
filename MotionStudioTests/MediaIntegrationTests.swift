@@ -4,7 +4,12 @@ import XCTest
 
 final class MediaIntegrationTests: XCTestCase {
     func testImportPreviewAndDecodeKeepSourcePresentationTimes() async throws {
-        let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "uneven-pts", withExtension: "mp4"))
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle(for: Self.self)
+        #endif
+        let source = try XCTUnwrap(bundle.url(forResource: "uneven-pts", withExtension: "mp4"))
         let originalBytes = try Data(contentsOf: source)
         let clip = try await MediaImport.open(source)
         defer { try? FileManager.default.removeItem(at: clip.directory) }
