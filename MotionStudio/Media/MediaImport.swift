@@ -2,19 +2,35 @@ import AVFoundation
 import Foundation
 
 enum MediaImport {
+    /// Owns the working copy for as long as the editor or an import uses it.
+    final class StagedVideo: Sendable {
+        let url: URL
+        private let directory: URL
+
+        fileprivate init(url: URL, directory: URL) {
+            self.url = url
+            self.directory = directory
+        }
+
+        deinit {
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
     static func open(_ source: URL) async throws -> VideoClip {
+        try await open(stage(source))
+    }
+
+    static func stage(_ source: URL) throws -> StagedVideo {
+        try Task.checkCancellation()
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("MotionStudio", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let destination = directory.appendingPathComponent(source.lastPathComponent)
-        do {
-            try copyOriginal(source, to: destination)
-            try Task.checkCancellation()
-            return try await analyze(destination, directory: directory)
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
-        }
+        let video = StagedVideo(url: destination, directory: directory)
+        try copyOriginal(source, to: destination)
+        try Task.checkCancellation()
+        return video
     }
 
     private static func copyOriginal(_ source: URL, to destination: URL) throws {
@@ -44,7 +60,9 @@ enum MediaImport {
         if let copyError { throw copyError }
     }
 
-    private static func analyze(_ url: URL, directory: URL) async throws -> VideoClip {
+    static func open(_ video: StagedVideo) async throws -> VideoClip {
+        try Task.checkCancellation()
+        let url = video.url
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let tracks = try await asset.loadTracks(withMediaType: .video)
         guard let track = tracks.first else { throw MediaError.noVideo }
@@ -81,7 +99,7 @@ enum MediaImport {
             hasAudio: hasAudio
         )
         return VideoClip(
-            asset: asset, track: track, directory: directory,
+            asset: asset, track: track, source: video,
             metadata: metadata, geometry: geometry, frames: frames
         )
     }

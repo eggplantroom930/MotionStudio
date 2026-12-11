@@ -14,7 +14,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var isImporting = false
     @Published private(set) var isPlaying = false
     @Published var errorMessage: String?
-    @Published private(set) var status = "파일 앱에서 영상을 열어 시작하세요."
+    @Published private(set) var status = "영상을 열어 시작하세요."
 
     let player = AVPlayer()
     private var trackingTask: Task<Void, Never>?
@@ -37,15 +37,15 @@ final class EditorModel: ObservableObject {
         return clip.geometry.displayRect(fromSourcePixels: bounds.rect)
     }
 
-    func importVideo(_ url: URL) async {
+    func importVideo(_ load: () async throws -> VideoClip) async {
         guard !isImporting, !isTracking else { return }
         pause()
         isImporting = true
         defer { isImporting = false }
 
         do {
-            let next = try await MediaImport.open(url)
-            let previous = clip?.directory
+            let next = try await load()
+            try Task.checkCancellation()
             previewTask?.cancel()
             player.replaceCurrentItem(with: AVPlayerItem(asset: next.asset))
             clip = next
@@ -54,7 +54,8 @@ final class EditorModel: ObservableObject {
             result = nil
             status = "미리보기에서 피사체를 탭하거나 영역을 드래그하세요."
             loadPreview()
-            if let previous { try? FileManager.default.removeItem(at: previous) }
+        } catch is CancellationError {
+            return
         } catch {
             showError(error)
         }

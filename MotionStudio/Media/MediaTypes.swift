@@ -31,7 +31,7 @@ struct VideoMetadata: Codable, Equatable {
 struct VideoClip {
     let asset: AVURLAsset
     let track: AVAssetTrack
-    let directory: URL
+    let source: MediaImport.StagedVideo
     let metadata: VideoMetadata
     let geometry: VideoGeometry
     let frames: FrameIndex
@@ -49,6 +49,7 @@ enum MediaError: LocalizedError {
     case frameUnavailable
     case analysisBufferUnavailable
     case insufficientStorage
+    case photoVideoUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -63,6 +64,7 @@ enum MediaError: LocalizedError {
         case .frameUnavailable: "선택한 타임스탬프의 프레임을 확인할 수 없습니다."
         case .analysisBufferUnavailable: "추적용 프레임 버퍼를 할당할 수 없습니다."
         case .insufficientStorage: "작업용 영상 사본을 저장할 공간이 부족합니다."
+        case .photoVideoUnavailable: "사진 앱에서 선택한 영상을 가져올 수 없습니다."
         }
     }
 }

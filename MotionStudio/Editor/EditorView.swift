@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -13,6 +14,8 @@ enum EditorPalette {
 struct EditorView: View {
     @StateObject private var model = EditorModel()
     @State private var importing = false
+    @State private var pickingPhotoVideo = false
+    @State private var photoSelection: PhotosPickerItem?
     @State private var exporting = false
     @State private var document: TrackingDocument?
 
@@ -58,10 +61,28 @@ struct EditorView: View {
             switch result {
             case .success(let urls):
                 if let url = urls.first {
-                    Task { await model.importVideo(url) }
+                    Task { await model.importVideo { try await MediaImport.open(url) } }
                 }
             case .failure(let error):
                 model.showError(error)
+            }
+        }
+        .photosPicker(
+            isPresented: $pickingPhotoVideo,
+            selection: $photoSelection,
+            matching: .videos,
+            preferredItemEncoding: .current
+        )
+        .onChange(of: photoSelection) { _, item in
+            guard let item else { return }
+            photoSelection = nil
+            Task {
+                await model.importVideo {
+                    guard let video = try await item.loadTransferable(type: PhotoLibraryVideo.self) else {
+                        throw MediaError.photoVideoUnavailable
+                    }
+                    return try await MediaImport.open(video.source)
+                }
             }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: exportName) { result in
@@ -96,13 +117,22 @@ struct EditorView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Spacer(minLength: 0)
-            Button {
-                importing = true
+            Menu {
+                Button {
+                    pickingPhotoVideo = true
+                } label: {
+                    Label("사진 앱", systemImage: "photo.on.rectangle")
+                }
+                Button {
+                    importing = true
+                } label: {
+                    Label("파일 앱", systemImage: "folder")
+                }
+                .keyboardShortcut("o", modifiers: .command)
             } label: {
                 Label("열기", systemImage: "folder")
             }
             .disabled(model.isTracking || model.isImporting)
-            .keyboardShortcut("o", modifiers: .command)
             Button(action: export) {
                 Label("JSON 내보내기", systemImage: "square.and.arrow.up")
             }
@@ -113,7 +143,11 @@ struct EditorView: View {
     }
 
     private var viewer: some View {
-        Viewer(model: model, openVideo: { importing = true })
+        Viewer(
+            model: model,
+            openPhotos: { pickingPhotoVideo = true },
+            openFiles: { importing = true }
+        )
     }
 
     private var toolsPanel: some View {

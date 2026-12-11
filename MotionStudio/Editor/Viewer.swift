@@ -3,13 +3,14 @@ import SwiftUI
 
 struct Viewer: View {
     @ObservedObject var model: EditorModel
-    let openVideo: () -> Void
+    let openPhotos: () -> Void
+    let openFiles: () -> Void
     @GestureState private var dragRegion: CGRect?
 
     var body: some View {
         GeometryReader { geometry in
             if model.isImporting {
-                ProgressView("영상을 복사하고 프레임을 확인하는 중")
+                ProgressView("영상을 가져오는 중")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let clip = model.clip {
                 let size = fittedSize(clip.geometry.displaySize, in: geometry.size)
@@ -42,11 +43,11 @@ struct Viewer: View {
             } else {
                 ContentUnavailableView {
                     Label("영상 열기", systemImage: "film.stack")
-                } description: {
-                    Text("파일 앱에서 MOV 또는 MP4 영상을 선택하세요.")
                 } actions: {
-                    Button("파일에서 가져오기", action: openVideo)
+                    Button("사진 앱에서 가져오기", action: openPhotos)
                         .buttonStyle(.borderedProminent)
+                    Button("파일 앱에서 가져오기", action: openFiles)
+                        .buttonStyle(.bordered)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
