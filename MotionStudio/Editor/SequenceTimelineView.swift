@@ -15,6 +15,7 @@ private struct TimelineDragItem: Codable, Transferable {
 struct TimelineMediaBin: View {
     @ObservedObject var model: EditorModel
     let add: () -> Void
+    let relink: (UUID?) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -54,6 +55,9 @@ struct TimelineMediaBin: View {
         .padding(5)
         .background(.white.opacity(0.035), in: .rect(cornerRadius: 6))
         .draggable(TimelineDragItem(kind: .source, id: id))
+        .contextMenu {
+            Button("원본 다시 연결", systemImage: "link") { relink(id) }.disabled(model.isBusy)
+        }
     }
 }
 

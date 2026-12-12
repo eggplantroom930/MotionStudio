@@ -4,6 +4,60 @@ import XCTest
 @testable import MotionStudio
 
 final class MediaIntegrationTests: XCTestCase {
+    func testSequenceOrderingRippleAndCopyKeepSourceOwnershipAndDurations() throws {
+        let source = UUID()
+        let range = ClipTrim(first: 2, last: 8)
+        let left = CutSegment(bounds: range, trim: range, duration: MediaTimestamp(CMTime(value: 7, timescale: 30)))
+        let right = CutSegment(bounds: range, trim: range, sourceID: source, duration: MediaTimestamp(CMTime(value: 7, timescale: 60)))
+        let normal = EditSequence(cuts: [left, right])
+        var sequence = normal
+        let duplicate = try XCTUnwrap(sequence.duplicate(right.id))
+        sequence.move(duplicate, before: left.id)
+        XCTAssertEqual(sequence.cuts.map(\.id), [duplicate, left.id, right.id])
+        XCTAssertEqual(sequence.placements[1].start, CMTime(value: 7, timescale: 60))
+        XCTAssertEqual(sequence.cuts[0].sourceID, source)
+        sequence.remove(left.id, ripple: false)
+        XCTAssertEqual(sequence.placements[1].start, CMTime(value: 21, timescale: 60))
+        sequence = normal
+        sequence.remove(left.id, ripple: true)
+        XCTAssertEqual(sequence.placements[0].start, .zero)
+        XCTAssertEqual(sequence.duration, CMTime(value: 7, timescale: 60))
+        sequence = normal
+        sequence.remove(right.id, ripple: false)
+        XCTAssertEqual(sequence.duration, normal.duration)
+    }
+
+    func testSequenceExportsReorderedVFRRangesAndTracksExactPresentationTimes() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "uneven-pts"))
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let first = ClipTrim(first: 4, last: 5)
+        let second = ClipTrim(first: 0, last: 1)
+        let ranges = [first, second].map { trim in
+            SequenceMovieExport.Segment(url: clip.asset.url, range: trim.timeRange(in: clip),
+                                        frameTimes: Array(clip.frames.timestamps[trim.indices(in: clip.frames)]))
+        }
+        try await SequenceMovieExport.assemble(ranges, to: file)
+        let joined = try await MediaImport.open(file)
+        XCTAssertEqual(joined.frames.timestamps, [0, 1, 2, 3].map { CMTime(value: $0, timescale: 30) })
+        XCTAssertEqual(joined.geometry.displaySize, clip.geometry.displaySize)
+    }
+
+    func testSequenceExportKeepsAudioAcrossCut() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "xvycc-5994"))
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let parts = [ClipTrim(first: 0, last: 19), ClipTrim(first: 36, last: 55)]
+        let sources = parts.map {
+            SequenceMovieExport.Segment(url: clip.asset.url, range: $0.timeRange(in: clip),
+                                        frameTimes: Array(clip.frames.timestamps[$0.indices(in: clip.frames)]))
+        }
+        try await SequenceMovieExport.assemble(sources, to: file)
+        let joined = try await MediaImport.open(file)
+        XCTAssertTrue(joined.metadata.hasAudio)
+        XCTAssertEqual(joined.frames.timestamps.count, 40)
+    }
+
     func testSplitCutsKeepIndependentTargetsAndExportTheirOwnSourceFrames() async throws {
         let source = try fixtureURL(named: "uneven-pts")
         let original = try Data(contentsOf: source)

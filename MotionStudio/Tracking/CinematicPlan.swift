@@ -15,6 +15,15 @@ struct CinematicPlan: Codable, Equatable {
     let keyframes: [Keyframe]
     let guardMargin: CGFloat
 
+    private init(keyframes: [Keyframe], guardMargin: CGFloat) {
+        self.keyframes = keyframes
+        self.guardMargin = guardMargin
+    }
+
+    func subset(from start: CMTime, through end: CMTime) -> Self {
+        Self(keyframes: keyframes.filter { $0.time.time >= start && $0.time.time <= end }, guardMargin: guardMargin)
+    }
+
     init(requests: [Keyframe], displaySize: CGSize) throws {
         self.guardMargin = 1 / max(1, min(displaySize.width, displaySize.height))
         let times = requests.map { $0.time.time.seconds }

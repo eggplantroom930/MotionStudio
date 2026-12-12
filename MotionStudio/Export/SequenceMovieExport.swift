@@ -26,11 +26,11 @@ enum SequenceMovieExport {
                          to destination: URL) async throws {
         guard !segments.isEmpty else { throw AssemblyError.noVideo }
         let composition = AVMutableComposition()
-        composition.naturalTimeScale = 600_000
         guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw AssemblyError.noVideo
         }
+        video.naturalTimeScale = 600_000
         var expected: [CMTime] = []
         var position = CMTime.zero
         var reference: (size: CGSize, transform: CGAffineTransform, format: VideoFormat)?

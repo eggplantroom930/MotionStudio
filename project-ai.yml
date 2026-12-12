@@ -25,3 +25,7 @@ targets:
       - sdk: CoreML.framework
         weak: true
       - sdk: Accelerate.framework
+  MotionStudioTests:
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) MOTIONSTUDIO_OPENCV MOTIONSTUDIO_AI'

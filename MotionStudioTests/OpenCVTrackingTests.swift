@@ -7,6 +7,19 @@ import XCTest
 final class OpenCVTrackingTests: XCTestCase {
     private let seedRegion = CGRect(x: 76.0 / 320, y: 50.0 / 208, width: 92.0 / 320, height: 76.0 / 208)
 
+    #if MOTIONSTUDIO_AI
+    func testBundledCinematicModelsTrackAVFoundationFrames() async throws {
+        let clip = try await openFixture("opencv-motion")
+        let selection = SubjectSelection(shape: .rectangle, bounds: seedRegion)
+        for engine in [CinematicTracker.coTracker3, .tapir] {
+            let result = try await AIPointTrackingEngine.track(clip: clip, frames: 0...12, selection: selection, engine: engine) { _ in }
+            XCTAssertEqual(result.samples.first?.presentationTime, MediaTimestamp(clip.frames.timestamps[0]), engine.title)
+            XCTAssertGreaterThanOrEqual(result.samples.filter { $0.state == .tracked }.count, 9, engine.title)
+            XCTAssertEqual(result.samples.last?.frameIndex, 12, engine.title)
+        }
+    }
+    #endif
+
     private struct Measurement: Codable {
         let engine: String
         let expectedFrames: Int

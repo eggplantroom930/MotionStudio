@@ -23,6 +23,8 @@ struct EditorView: View {
     @StateObject private var identity = StudioIdentity()
     @State private var importing = false
     @State private var importingTimelineMedia = false
+    @State private var relinking = false
+    @State private var relinkSourceID: UUID?
     @State private var cutWorkspace = true
     @State private var pickingPhotoVideo = false
     @State private var photoSelection: PhotosPickerItem?
@@ -79,10 +81,15 @@ struct EditorView: View {
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: importingTimelineMedia) { result in
             let addingMedia = importingTimelineMedia
+            let relinkingMedia = relinking
+            let source = relinkSourceID
             importingTimelineMedia = false
+            relinking = false
             switch result {
             case .success(let urls):
-                if addingMedia {
+                if relinkingMedia, let url = urls.first {
+                    Task { await model.relinkTimelineMedia(source, from: url) }
+                } else if addingMedia {
                     Task { await model.addTimelineMedia(urls) }
                 } else if let url = urls.first {
                     Task {
@@ -174,6 +181,10 @@ struct EditorView: View {
     private var mediaBin: some View {
         TimelineMediaBin(model: model) {
             importingTimelineMedia = true
+            importing = true
+        } relink: { id in
+            relinking = true
+            relinkSourceID = id
             importing = true
         }
     }

@@ -57,9 +57,11 @@ struct TrackSample: Codable, Equatable {
 struct TrackingResult: Codable, Equatable {
     enum Termination: String, Codable { case endOfClip, targetLost }
 
-    func keepingSeed(in frames: ClosedRange<Int>) -> Self? {
-        guard let seed = samples.first, frames.contains(seed.frameIndex) else { return nil }
-        let kept = Array(samples.prefix { $0.frameIndex <= frames.upperBound })
+    func subset(in frames: ClosedRange<Int>) -> Self? {
+        var kept = Array(samples.drop { $0.frameIndex < frames.lowerBound }.prefix { $0.frameIndex <= frames.upperBound })
+        guard let first = kept.first, first.bounds != nil else { return nil }
+        kept[0] = TrackSample(frameIndex: first.frameIndex, presentationTime: first.presentationTime, state: .seed,
+                              bounds: first.bounds, confidence: nil, motion: first.motion, outline: first.outline)
         return Self(source: source, termination: kept.last?.state == .lost ? .targetLost : .endOfClip, samples: kept)
     }
 

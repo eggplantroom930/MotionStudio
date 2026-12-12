@@ -5,6 +5,21 @@ import XCTest
 @testable import MotionStudio
 
 final class PreviewControlTests: XCTestCase {
+    func testAIMotionFitRejectsOutliersAndKeepsRotationAndScale() throws {
+        let ids = (0..<9).map { CGPoint(x: 20 + ($0 % 3) * 13, y: 40 + ($0 / 3) * 11) }
+        let samples = ids.enumerated().map { index, original in
+            let point = index < 7 ? CGPoint(x: original.x * 1.14 - original.y * 0.18 + 15,
+                                            y: original.x * 0.18 + original.y * 1.14 - 8) : CGPoint(x: 192, y: 188)
+            return AIMotionFit.Match(origin: original, observed: point, confidence: 0.95)
+        }
+        let fitted = try XCTUnwrap(AIMotionFit.fit(samples))
+        XCTAssertEqual(fitted.inliers, 7)
+        XCTAssertEqual(fitted.a, 1.14, accuracy: 0.001)
+        XCTAssertEqual(fitted.b, 0.18, accuracy: 0.001)
+        XCTAssertEqual(fitted.tx, 15, accuracy: 0.001)
+        XCTAssertEqual(fitted.ty, -8, accuracy: 0.001)
+    }
+
     func testCinematicViewportKeepsAllFourEdgesInsideTheSourceThroughTheClip() throws {
         let plan = try CinematicPlan(requests: [
             .init(time: MediaTimestamp(CMTime(value: 0, timescale: 30)), translation: .zero),

@@ -136,6 +136,17 @@ actor ProjectStore {
             .appending(path: media.id.uuidString, directoryHint: .isDirectory).appending(path: media.fileName)
     }
 
+    func relinkMedia(id: UUID, media: TimelineSource?, replacement: URL) throws {
+        let target = try sourceURL(id: id, media: media)
+        let parent = target.deletingLastPathComponent()
+        try files.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appending(path: UUID().uuidString + ".relink")
+        defer { try? files.removeItem(at: staging) }
+        try files.copyItem(at: replacement, to: staging)
+        if files.fileExists(atPath: target.path) { _ = try files.replaceItemAt(target, withItemAt: staging) }
+        else { try files.moveItem(at: staging, to: target) }
+    }
+
     func load(id: UUID, revisionID: UUID? = nil) throws -> (RecentProject, ProjectSnapshot, URL) {
         let project = try read(RecentProject.self, from: manifestURL(id))
         let revision = revisionID.flatMap { key in project.revisions.first { $0.id == key } }

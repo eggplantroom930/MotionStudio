@@ -20,29 +20,26 @@ struct CutSegment: Identifiable, Codable, Equatable {
     var sourceStart: MediaTimestamp?
     var gapBefore: MediaTimestamp?
 
-    func split(before frame: Int) -> (left: Self, right: Self)? {
+    func split(before frame: Int, in sourceFrames: FrameIndex? = nil) -> (left: Self, right: Self)? {
         guard frame > trim.first, frame <= trim.last else { return nil }
         let left = subcut(id: id, bounds: ClipTrim(first: bounds.first, last: frame - 1),
-                          trim: ClipTrim(first: trim.first, last: frame - 1))
+                          trim: ClipTrim(first: trim.first, last: frame - 1), sourceFrames: sourceFrames)
         let right = subcut(id: UUID(), bounds: ClipTrim(first: frame, last: bounds.last),
-                           trim: ClipTrim(first: frame, last: trim.last))
+                           trim: ClipTrim(first: frame, last: trim.last), sourceFrames: sourceFrames)
         return (left, right)
     }
 
-    private func subcut(id: UUID, bounds: ClipTrim, trim: ClipTrim) -> Self {
+    private func subcut(id: UUID, bounds: ClipTrim, trim: ClipTrim, sourceFrames: FrameIndex?) -> Self {
         let frames = bounds.first...bounds.last
-        let tracking = self.tracking?.keepingSeed(in: frames)
+        let tracking = self.tracking?.subset(in: frames)
         var cinema = cinematic
         if let target = cinema.target, !frames.contains(target.frameIndex) { cinema.target = nil }
         if let edit = cinema.edit {
-            let anchor = edit.manualTarget?.frameIndex ?? edit.subject?.samples.first?.frameIndex ?? self.bounds.first
-            if frames.contains(anchor) {
-                cinema.edit = CinematicEdit(plan: edit.plan, subject: edit.subject?.keepingSeed(in: frames),
-                                             manualTarget: edit.manualTarget, trackerUsed: edit.trackerUsed)
-            } else {
-                cinema.edit = nil
-                cinema.enabled = false
-            }
+            let plan = sourceFrames.map { edit.plan.subset(from: $0.timestamps[bounds.first], through: $0.timestamps[bounds.last]) } ?? edit.plan
+            let manual = edit.manualTarget.flatMap { frames.contains($0.frameIndex) ? $0 : nil }
+            cinema.edit = plan.keyframes.isEmpty ? nil : CinematicEdit(plan: plan, subject: edit.subject?.subset(in: frames),
+                                                                        manualTarget: manual, trackerUsed: edit.trackerUsed)
+            cinema.enabled = cinema.enabled && cinema.edit != nil
         }
         return Self(id: id, bounds: bounds, trim: trim, tracking: tracking, cinematic: cinema, sourceID: sourceID,
                     gapBefore: id == self.id ? gapBefore : nil)

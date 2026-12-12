@@ -630,7 +630,7 @@ final class EditorModel: ObservableObject {
         rememberTimeline(fallback: previous)
         var next = recordedCuts
         let index = next.firstIndex { $0.id == activeCutID } ?? 0
-        guard next.indices.contains(index), let split = next[index].split(before: splitFrame) else { return }
+        guard next.indices.contains(index), let split = next[index].split(before: splitFrame, in: clip.frames) else { return }
         var left = split.left
         var right = split.right
         left.duration = MediaTimestamp(left.trim.timeRange(in: clip).duration)
@@ -670,6 +670,31 @@ final class EditorModel: ObservableObject {
 
     func timelineSource(_ id: UUID?) -> TimelineSource? {
         id == nil ? primaryMedia : timelineMedia.first { $0.id == id }
+    }
+
+    func relinkTimelineMedia(_ sourceID: UUID?, from url: URL) async {
+        guard !isBusy, let project = currentProject, let metadata = timelineSource(sourceID) else { return }
+        pause()
+        isImporting = true
+        do {
+            let replacement = try await MediaImport.open(url)
+            let next = TimelineSource(clip: replacement)
+            guard next.width == metadata.width, next.height == metadata.height, next.frameCount == metadata.frameCount,
+                  next.duration.time == metadata.duration.time, next.hasAudio == metadata.hasAudio,
+                  next.firstTime?.time == metadata.firstTime?.time else { throw MediaError.invalidFrameTiming }
+            if let retained = try? await timelineURL(sourceID), FileManager.default.fileExists(atPath: retained.path) {
+                let existing = try await MediaImport.openProjectMedia(retained)
+                guard existing.frames.timestamps == replacement.frames.timestamps else { throw MediaError.invalidFrameTiming }
+            }
+            try await projectsStore.relinkMedia(id: project.id, media: sourceID == nil ? nil : metadata, replacement: replacement.source.url)
+            sourceCache.removeValue(forKey: TimelineSource.key(sourceID))
+            isImporting = false
+            if sourceID == currentSourceID { _ = await openProject(project) }
+            status = "원본 영상을 다시 연결했습니다."
+        } catch {
+            isImporting = false
+            showError(error)
+        }
     }
 
     func timelineURL(_ id: UUID?) async throws -> URL {
