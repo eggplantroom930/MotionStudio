@@ -57,6 +57,12 @@ struct TrackSample: Codable, Equatable {
 struct TrackingResult: Codable, Equatable {
     enum Termination: String, Codable { case endOfClip, targetLost }
 
+    func keepingSeed(in frames: ClosedRange<Int>) -> Self? {
+        guard let seed = samples.first, frames.contains(seed.frameIndex) else { return nil }
+        let kept = Array(samples.prefix { $0.frameIndex <= frames.upperBound })
+        return Self(source: source, termination: kept.last?.state == .lost ? .targetLost : .endOfClip, samples: kept)
+    }
+
     let schemaVersion = 1
     let coordinateSpace = "encodedPixelsTopLeft"
     let source: VideoMetadata

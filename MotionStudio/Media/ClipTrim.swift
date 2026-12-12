@@ -20,17 +20,18 @@ struct ClipTrim: Codable, Equatable {
         return start...min(limit, max(start, last))
     }
 
-    func allowedFrames(for boundary: Boundary, in frames: FrameIndex) -> ClosedRange<Int> {
+    func allowedFrames(for boundary: Boundary, in frames: FrameIndex, within limits: ClipTrim? = nil) -> ClosedRange<Int> {
         let range = indices(in: frames)
+        let bounds = (limits ?? .entire(frames)).indices(in: frames)
         switch boundary {
-        case .start: return 0...range.upperBound
-        case .end: return range.lowerBound...(frames.timestamps.count - 1)
+        case .start: return bounds.lowerBound...max(bounds.lowerBound, range.upperBound)
+        case .end: return min(bounds.upperBound, range.lowerBound)...bounds.upperBound
         }
     }
 
-    func setting(_ boundary: Boundary, to index: Int, in frames: FrameIndex) -> ClipTrim {
+    func setting(_ boundary: Boundary, to index: Int, in frames: FrameIndex, within limits: ClipTrim? = nil) -> ClipTrim {
         let range = indices(in: frames)
-        let allowed = allowedFrames(for: boundary, in: frames)
+        let allowed = allowedFrames(for: boundary, in: frames, within: limits)
         let bounded = min(allowed.upperBound, max(allowed.lowerBound, index))
         switch boundary {
         case .start: return ClipTrim(first: bounded, last: range.upperBound)

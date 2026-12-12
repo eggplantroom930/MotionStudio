@@ -36,6 +36,7 @@ struct EditorView: View {
     @State private var confirmingRec709 = false
     @State private var rec709Target: MovieDestination = .photos
     @State private var rec709Container: VideoPhotoExport.Container = .mov
+    @State private var rec709AllCuts = false
 
     var body: some View {
         Group {
@@ -66,7 +67,7 @@ struct EditorView: View {
         }
         .confirmationDialog("Rec.709 8비트 SDR로 저장", isPresented: $confirmingRec709, titleVisibility: .visible) {
             Button("Rec.709로 계속") {
-                model.deliverMovie(to: rec709Target, original: false, container: rec709Container, colorPolicy: .rec709)
+                model.deliverMovie(to: rec709Target, original: false, container: rec709Container, colorPolicy: .rec709, allCuts: rec709AllCuts)
             }
             Button("취소", role: .cancel) { }
         } message: {
@@ -249,11 +250,21 @@ struct EditorView: View {
                 if model.hasMovieEdits { exportEdited(to: .photos, container: .mov) }
                 else { model.deliverMovie(to: .photos, original: true) }
             } label: {
-                Label("동영상을 사진 앱에 저장", systemImage: "photo.badge.arrow.down")
+                Label(model.cuts.isEmpty ? "동영상을 사진 앱에 저장" : "이 컷을 사진 앱에 저장", systemImage: "photo.badge.arrow.down")
             }
-            Menu("편집본을 파일로 저장") {
+            Menu(model.cuts.isEmpty ? "편집본을 파일로 저장" : "이 컷을 파일로 저장") {
                 ForEach(VideoPhotoExport.Container.allCases) { container in
                     Button(container.rawValue.uppercased()) { exportEdited(to: .files, container: container) }
+                }
+            }
+            if !model.cuts.isEmpty {
+                Menu("모든 컷을 개별 영상으로 저장") {
+                    Button("사진 앱 · MOV") { exportEdited(to: .photos, container: .mov, allCuts: true) }
+                    ForEach(VideoPhotoExport.Container.allCases) { container in
+                        Button("파일 앱 · \(container.rawValue.uppercased())") {
+                            exportEdited(to: .files, container: container, allCuts: true)
+                        }
+                    }
                 }
             }
             Button { model.deliverMovie(to: .files, original: true) } label: {
@@ -282,14 +293,15 @@ struct EditorView: View {
         .disabled(model.isBusy || model.clip == nil)
     }
 
-    private func exportEdited(to destination: MovieDestination, container: VideoPhotoExport.Container) {
-        if model.needsRec709ForMovie { confirmRec709(to: destination, container: container) }
-        else { model.deliverMovie(to: destination, original: false, container: container) }
+    private func exportEdited(to destination: MovieDestination, container: VideoPhotoExport.Container, allCuts: Bool = false) {
+        if model.needsRec709ForMovie { confirmRec709(to: destination, container: container, allCuts: allCuts) }
+        else { model.deliverMovie(to: destination, original: false, container: container, allCuts: allCuts) }
     }
 
-    private func confirmRec709(to destination: MovieDestination, container: VideoPhotoExport.Container) {
+    private func confirmRec709(to destination: MovieDestination, container: VideoPhotoExport.Container, allCuts: Bool = false) {
         rec709Target = destination
         rec709Container = container
+        rec709AllCuts = allCuts
         confirmingRec709 = true
     }
 
@@ -312,7 +324,13 @@ struct EditorView: View {
                 .padding(12)
             } else if model.isSavingMovie {
                 HStack {
-                    ProgressView("내보내는 중")
+                    if let progress = model.movieProgress {
+                        ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
+                            Text("컷 내보내기 · \(progress.processed) / \(progress.total) 완료")
+                        }
+                    } else {
+                        ProgressView("내보내는 중")
+                    }
                     Button("취소", role: .cancel, action: model.cancelMovieSave)
                 }
                 .padding(12)
@@ -332,6 +350,11 @@ struct EditorView: View {
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .padding(12)
+            } else if model.isOpeningCut {
+                ProgressView("컷 추적 결과를 여는 중")
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(12)
             }
         }
     }

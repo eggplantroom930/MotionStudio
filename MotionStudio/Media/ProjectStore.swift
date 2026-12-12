@@ -26,10 +26,12 @@ struct ProjectSnapshot: Codable, Equatable {
         var cinematicZoomLimit: Double?
         var cinematicSpeedEnabled: Bool?
         var cinematicTarget: CinematicEdit.Target?
+        var cuts: [CutSegment]?
     }
 
     var frameIndex = 0
     var edits = Edits()
+    var activeCutID: UUID?
 }
 
 struct RecentProject: Codable, Equatable, Identifiable {

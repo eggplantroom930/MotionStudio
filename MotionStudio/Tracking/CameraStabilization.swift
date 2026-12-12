@@ -78,23 +78,30 @@ struct CameraStabilization: Codable, Equatable {
     }
 
     static func analyze(clip: VideoClip, useBackgroundFeatures: Bool = false, excluding subject: TrackingResult? = nil,
+                        frames frameRange: ClosedRange<Int>? = nil,
                         progress: @MainActor (TrackingProgress) -> Void) async throws -> Self {
         #if MOTIONSTUDIO_OPENCV
         guard let observer = ms_cv_camera_create() else { throw TrackingBackendError.processingFailed }
         defer { ms_cv_camera_destroy(observer) }
         let timestamps = clip.frames.timestamps
-        let decoder = try VideoDecoder(asset: clip.asset, track: clip.track, start: timestamps[0])
+        let frames = frameRange ?? 0...(timestamps.count - 1)
+        guard timestamps.indices.contains(frames.lowerBound), timestamps.indices.contains(frames.upperBound) else {
+            throw MediaError.frameUnavailable
+        }
+        let decoder = try VideoDecoder(asset: clip.asset, track: clip.track, start: timestamps[frames.lowerBound])
         let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize, longestEdge: useBackgroundFeatures ? 768 : 512)
         let raster = clip.geometry.encodedSize
         let origin = clip.geometry.displayPoint(fromSourcePixels: PixelPoint(x: 0, y: 0))
         var path: [Sample] = []
+        path.reserveCapacity(frames.count)
         var position = CGPoint.zero
         var segment = 0
-        for (index, time) in timestamps.enumerated() {
+        for index in frames {
             try Task.checkCancellation()
+            let time = timestamps[index]
             let step: CGPoint? = try autoreleasepool {
                 var current = try decoder.next()
-                while index == 0, let frame = current, frame.pts < time { current = try decoder.next() }
+                while index == frames.lowerBound, let frame = current, frame.pts < time { current = try decoder.next() }
                 guard let current, current.pts == time else { throw MediaError.frameUnavailable }
                 let pixels = try proxy.makeFrame(from: current.pixels)
                 var measured = MSOpenCVPoint()
@@ -120,8 +127,9 @@ struct CameraStabilization: Codable, Equatable {
                 segment += 1
             }
             path.append(Sample(time: MediaTimestamp(time), segment: segment, position: position))
-            if index.isMultiple(of: 8) || index + 1 == timestamps.count {
-                await progress(TrackingProgress(processed: index + 1, total: timestamps.count))
+            let processed = index - frames.lowerBound + 1
+            if processed == 1 || processed.isMultiple(of: 8) || processed == frames.count {
+                await progress(TrackingProgress(processed: processed, total: frames.count))
             }
         }
         return try fit(path)

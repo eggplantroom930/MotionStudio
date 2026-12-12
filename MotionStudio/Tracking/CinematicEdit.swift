@@ -23,10 +23,11 @@ struct CinematicEdit: Codable, Equatable {
     }
 
     static func analyze(clip: VideoClip, startFrame: Int, selection: SubjectSelection?, preview: CGImage?, requireSubject: Bool = false,
-                        framing: StabilizationFraming,
+                        framing: StabilizationFraming, frames frameRange: ClosedRange<Int>? = nil,
                         progress: @MainActor (Stage, TrackingProgress) -> Void) async throws -> (Self, TrackingPreview?) {
-        let frameCount = clip.frames.timestamps.count
-        let available = frameCount - startFrame
+        let frames = frameRange ?? 0...(clip.frames.timestamps.count - 1)
+        guard frames.contains(startFrame) else { throw MediaError.frameUnavailable }
+        let available = frames.upperBound - startFrame + 1
         var subject: TrackingResult?
         var motion: TrackingPreview?
 
@@ -39,7 +40,7 @@ struct CinematicEdit: Codable, Equatable {
         if let target, available > 1 {
             let tracked = try await TrackingEngine.track(clip: clip, startFrame: startFrame,
                                                          displayRegion: target.bounds, displayOutline: target.trackingOutline,
-                                                         mode: .opticalFlowAccurate) { progress(.subject, $0) }
+                                                         mode: .opticalFlowAccurate, through: frames.upperBound) { progress(.subject, $0) }
             let minimum = min(8, max(1, available / 4))
             if tracked.samples.filter({ $0.state == .tracked }).count >= minimum {
                 subject = tracked
@@ -48,11 +49,11 @@ struct CinematicEdit: Codable, Equatable {
         }
         if requireSubject, subject == nil { throw AnalysisError.subjectLost }
 
-        await progress(.background, TrackingProgress(processed: 0, total: frameCount))
-        let camera = try await CameraStabilization.analyze(clip: clip, useBackgroundFeatures: true, excluding: subject) {
+        await progress(.background, TrackingProgress(processed: 0, total: frames.count))
+        let camera = try await CameraStabilization.analyze(clip: clip, useBackgroundFeatures: true, excluding: subject, frames: frames) {
             progress(.background, $0)
         }
-        await progress(.framing, TrackingProgress(processed: 0, total: frameCount))
+        await progress(.framing, TrackingProgress(processed: 0, total: frames.count))
         let plan = try CinematicPlan.make(clip: clip, tracking: motion, camera: camera, framing: framing)
         let manualTarget = requireSubject ? selection.map { Target(frameIndex: startFrame, selection: $0) } : nil
         return (CinematicEdit(plan: plan, subject: subject, manualTarget: manualTarget), motion)

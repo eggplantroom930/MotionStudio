@@ -5,21 +5,24 @@ enum MovieDestination: Equatable { case photos, files }
 
 final class MovieDelivery: Identifiable {
     let id = UUID()
-    let url: URL
+    let urls: [URL]
     private let source: MediaImport.StagedVideo?
     private let temporaryDirectory: URL?
 
     init(source: MediaImport.StagedVideo) {
         self.source = source
-        url = source.url
+        urls = [source.url]
         temporaryDirectory = nil
     }
 
-    init(sourceName: String, container: VideoPhotoExport.Container) throws {
+    init(sourceName: String, container: VideoPhotoExport.Container, cutNumbers: [Int?] = [nil]) throws {
         let directory = URL.temporaryDirectory.appending(path: id.uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let name = (sourceName as NSString).deletingPathExtension
-        url = directory.appending(path: name + "-편집." + container.rawValue)
+        let name = String((sourceName as NSString).deletingPathExtension.prefix(48))
+        urls = cutNumbers.map { number in
+            let suffix = number.map { String(format: "-컷-%02d", $0) } ?? "-편집"
+            return directory.appending(path: name + suffix + "." + container.rawValue)
+        }
         source = nil
         temporaryDirectory = directory
     }
@@ -36,7 +39,7 @@ struct MovieDeliveryPicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(completion: completion) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forExporting: [delivery.url], asCopy: true)
+        let picker = UIDocumentPickerViewController(forExporting: delivery.urls, asCopy: true)
         picker.delegate = context.coordinator
         return picker
     }

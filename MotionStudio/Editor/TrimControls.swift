@@ -25,7 +25,7 @@ struct TrimControls: View {
                 Button("남길 구간 재생", systemImage: "play", action: model.playKeptRange)
                     .labelStyle(.iconOnly).disabled(model.cinematicSelectionDraft != nil)
                 Button("자르기 초기화", systemImage: "arrow.counterclockwise", action: model.clearTrim)
-                    .labelStyle(.iconOnly).disabled(model.trim == nil)
+                    .labelStyle(.iconOnly).disabled(model.keptFrames == model.editableFrames)
             }
 
             trimHandles
@@ -117,11 +117,12 @@ struct TrimControls: View {
 
     private var trimHandles: some View {
         GeometryReader { geometry in
-            let last = max(0, (model.clip?.frames.timestamps.count ?? 1) - 1)
+            let range = model.editableFrames
+            let last = range.upperBound - range.lowerBound
             let width = max(1, geometry.size.width - 48)
             let centerY = geometry.size.height / 2
-            let left = 24 + width * CGFloat(displayedFrame(.start)) / CGFloat(max(1, last))
-            let right = last == 0 ? 24 + width : 24 + width * CGFloat(displayedFrame(.end)) / CGFloat(last)
+            let left = 24 + width * CGFloat(displayedFrame(.start) - range.lowerBound) / CGFloat(max(1, last))
+            let right = last == 0 ? 24 + width : 24 + width * CGFloat(displayedFrame(.end) - range.lowerBound) / CGFloat(last)
             ZStack {
                 Capsule().fill(.white.opacity(0.12)).frame(height: 6).padding(.horizontal, 24)
                 Capsule().fill(.yellow).frame(width: max(2, right - left), height: 6)

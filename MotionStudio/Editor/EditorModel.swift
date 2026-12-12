@@ -25,6 +25,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var plateMasks: PlateTrackResult?
     @Published var plateCover: PlateCover = .mosaic { didSet { scheduleProjectSave() } }
     @Published private(set) var isSavingMovie = false
+    @Published private(set) var movieProgress: TrackingProgress?
     @Published private(set) var movieDelivery: MovieDelivery?
     @Published private(set) var isImporting = false
     @Published private(set) var isPlaying = false
@@ -40,6 +41,9 @@ final class EditorModel: ObservableObject {
     @Published private(set) var cameraMotion: CameraStabilization?
     @Published private(set) var cameraProgress: TrackingProgress?
     @Published private(set) var trim: ClipTrim?
+    @Published private(set) var cuts: [CutSegment] = []
+    @Published private(set) var activeCutID: UUID?
+    @Published private(set) var isOpeningCut = false
     @Published private(set) var cinematic: CinematicEdit?
     @Published private(set) var cinematicTarget: CinematicEdit.Target?
     @Published private(set) var cinematicSelectionDraft: CinematicSelectionDraft?
@@ -67,16 +71,34 @@ final class EditorModel: ObservableObject {
     private var cameraTask: Task<Void, Never>?
     private var cinematicTask: Task<Void, Never>?
     private var cinematicTracking: TrackingPreview?
+    private let previewCache: NSCache<NSNumber, CGImage> = {
+        let cache = NSCache<NSNumber, CGImage>()
+        cache.countLimit = 8
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
     private let projectsStore = ProjectStore.shared
     private var applyingProject = false
+    private var currentCut: CutSegment? { cuts.first { $0.id == activeCutID } }
 
     var isTracking: Bool { progress != nil }
     var isBusy: Bool {
-        isTracking || isImporting || plateProgress != nil || cameraProgress != nil || cinematicProgress != nil || isSavingMovie || isSuggestingSubject
+        isTracking || isImporting || isOpeningCut || plateProgress != nil || cameraProgress != nil || cinematicProgress != nil || isSavingMovie || isSuggestingSubject
     }
     var canSelect: Bool { preview != nil && !isPlaying && !isBusy }
-    var currentTime: CMTime? { clip?.frames.timestamps[frameIndex] }
+    var currentTime: CMTime? {
+        guard let frames = clip?.frames.timestamps, frames.indices.contains(frameIndex) else { return nil }
+        return frames[frameIndex]
+    }
     private var activeTrim: ClipTrim? { clip.map { trim ?? .entire($0.frames) } }
+    var editableFrames: ClosedRange<Int> {
+        guard let clip else { return 0...0 }
+        return (currentCut?.bounds ?? .entire(clip.frames)).indices(in: clip.frames)
+    }
+    var canSplitAtPlayhead: Bool {
+        let range = keptFrames
+        return !isBusy && frameIndex > range.lowerBound && frameIndex <= range.upperBound
+    }
     var keptFrames: ClosedRange<Int> {
         guard let clip, let activeTrim else { return 0...0 }
         return activeTrim.indices(in: clip.frames)
@@ -177,12 +199,13 @@ final class EditorModel: ObservableObject {
             await flushProject()
             let (stored, snapshot, url) = try await projectsStore.load(id: project.id, revisionID: revision)
             let next = try await MediaImport.openProjectMedia(url)
+            let cut = snapshot.edits.cuts?.first { $0.id == snapshot.activeCutID } ?? snapshot.edits.cuts?.first
             let motion: TrackingPreview?
-            if let tracking = snapshot.edits.tracking {
+            if let tracking = cut?.tracking ?? snapshot.edits.tracking {
                 motion = try await TrackingPreview.prepare(result: tracking, geometry: next.geometry)
             } else { motion = nil }
             let cinematicPreview: TrackingPreview?
-            if let subject = snapshot.edits.cinematic?.subject {
+            if let subject = (cut?.cinematic.edit ?? snapshot.edits.cinematic)?.subject {
                 cinematicPreview = try await TrackingPreview.prepare(result: subject, geometry: next.geometry)
             } else { cinematicPreview = nil }
             try Task.checkCancellation()
@@ -210,11 +233,14 @@ final class EditorModel: ObservableObject {
         currentProject = project
         if let project { updateRecent(project) }
         let edits = snapshot.edits
-        frameIndex = max(0, min(snapshot.frameIndex, next.frames.timestamps.count - 1))
+        cuts = edits.cuts ?? []
+        activeCutID = cuts.first { $0.id == snapshot.activeCutID }?.id ?? cuts.first?.id
+        let range = editableFrames
+        frameIndex = min(range.upperBound, max(range.lowerBound, snapshot.frameIndex))
         subjectSelection = edits.shapedSelection ?? edits.selection.map { SubjectSelection(shape: .rectangle, bounds: $0.rect) }
         selectionShape = subjectSelection?.shape ?? edits.selectionShape ?? .rectangle
         correctingFrame = edits.correctingFrame
-        result = edits.tracking
+        result = currentCut?.tracking ?? edits.tracking
         trackingPreview = motion
         plateMasks = edits.masks
         plateCover = edits.cover
@@ -230,14 +256,14 @@ final class EditorModel: ObservableObject {
         cameraMotion = edits.cameraMotion
         isCameraStabilizationEnabled = edits.cameraEnabled ?? false
         cameraStrength = edits.cameraStrength ?? 1
-        trim = edits.trim
-        cinematic = edits.cinematic
-        cinematicTarget = edits.cinematicTarget
+        trim = currentCut?.trim ?? edits.trim
+        cinematic = currentCut?.cinematic.edit ?? edits.cinematic
+        cinematicTarget = currentCut?.cinematic.target ?? edits.cinematicTarget
         cinematicSelectionDraft = nil
         cinematicTracking = cinematicPreview
-        isCinematicEnabled = edits.cinematicEnabled ?? false
-        cinematicZoomLimit = edits.cinematicZoomLimit ?? CinematicPlan.defaultLimit
-        cinematicSpeedEnabled = edits.cinematicSpeedEnabled ?? true
+        isCinematicEnabled = currentCut?.cinematic.enabled ?? edits.cinematicEnabled ?? false
+        cinematicZoomLimit = currentCut?.cinematic.zoomLimit ?? edits.cinematicZoomLimit ?? CinematicPlan.defaultLimit
+        cinematicSpeedEnabled = currentCut?.cinematic.speedEnabled ?? edits.cinematicSpeedEnabled ?? true
         pointPicker = nil
         refreshPlateCover()
     }
@@ -245,14 +271,29 @@ final class EditorModel: ObservableObject {
     private var projectSnapshot: ProjectSnapshot {
         ProjectSnapshot(frameIndex: frameIndex, edits: .init(
             selection: selection.map(PixelRect.init), shapedSelection: subjectSelection, selectionShape: selectionShape,
-            correctingFrame: correctingFrame, tracking: result,
+            correctingFrame: correctingFrame, tracking: cuts.isEmpty ? result : nil,
             masks: plateMasks, cover: plateCover, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
             lockStrength: subjectLockStrength, speedEnabled: isApproachBalanceEnabled, speedStrength: approachBalanceStrength,
             zoom: previewZoom, edges: stabilizationEdges, framing: framing, cameraMotion: cameraMotion,
-            cameraEnabled: isCameraStabilizationEnabled, cameraStrength: cameraStrength, trim: trim,
-            cinematic: cinematic, cinematicEnabled: isCinematicEnabled, cinematicZoomLimit: cinematicZoomLimit,
-            cinematicSpeedEnabled: cinematicSpeedEnabled, cinematicTarget: cinematicTarget
-        ))
+            cameraEnabled: isCameraStabilizationEnabled, cameraStrength: cameraStrength, trim: cuts.isEmpty ? trim : nil,
+            cinematic: cuts.isEmpty ? cinematic : nil, cinematicEnabled: cuts.isEmpty ? isCinematicEnabled : nil,
+            cinematicZoomLimit: cuts.isEmpty ? cinematicZoomLimit : nil, cinematicSpeedEnabled: cuts.isEmpty ? cinematicSpeedEnabled : nil,
+            cinematicTarget: cuts.isEmpty ? cinematicTarget : nil, cuts: cuts.isEmpty ? nil : recordedCuts
+        ), activeCutID: activeCutID)
+    }
+
+    private var cinematicSettings: CutSegment.Cinematic {
+        .init(target: cinematicTarget, edit: cinematic, enabled: isCinematicEnabled,
+              zoomLimit: cinematicZoomLimit, speedEnabled: cinematicSpeedEnabled)
+    }
+
+    private var recordedCuts: [CutSegment] {
+        guard let index = cuts.firstIndex(where: { $0.id == activeCutID }), let activeTrim else { return cuts }
+        var updated = cuts
+        updated[index].trim = activeTrim
+        updated[index].tracking = result
+        updated[index].cinematic = cinematicSettings
+        return updated
     }
 
     private func scheduleProjectSave() {
@@ -430,8 +471,9 @@ final class EditorModel: ObservableObject {
     }
 
     func seek(to index: Int) {
-        guard !isBusy, let clip else { return }
-        let target = min(max(0, index), clip.frames.timestamps.count - 1)
+        guard !isBusy, clip != nil else { return }
+        let range = editableFrames
+        let target = min(range.upperBound, max(range.lowerBound, index))
         if isPlaying {
             stopPlayback()
         } else if target == frameIndex {
@@ -443,7 +485,7 @@ final class EditorModel: ObservableObject {
             cinematicSelectionDraft?.region = nil
         }
         frameIndex = target
-        loadPreview()
+        loadPreview(coalesce: true)
         scheduleProjectSave()
     }
 
@@ -454,7 +496,7 @@ final class EditorModel: ObservableObject {
 
     func allowedTrimFrames(for boundary: ClipTrim.Boundary) -> ClosedRange<Int> {
         guard let clip, let activeTrim else { return 0...0 }
-        return activeTrim.allowedFrames(for: boundary, in: clip.frames)
+        return activeTrim.allowedFrames(for: boundary, in: clip.frames, within: currentCut?.bounds)
     }
 
     func trimAtPlayhead(_ boundary: ClipTrim.Boundary) {
@@ -465,8 +507,8 @@ final class EditorModel: ObservableObject {
     func setTrimBoundary(_ boundary: ClipTrim.Boundary, to index: Int, reveal: Bool = true) {
         guard !isBusy, let clip, let activeTrim else { return }
         pause()
-        let updated = activeTrim.setting(boundary, to: index, in: clip.frames)
-        trim = updated == .entire(clip.frames) ? nil : updated
+        let updated = activeTrim.setting(boundary, to: index, in: clip.frames, within: currentCut?.bounds)
+        trim = cuts.isEmpty && updated == .entire(clip.frames) ? nil : updated
         if reveal { seek(to: frame(at: boundary)) }
         status = "남길 프레임 \(updated.first + 1)–\(updated.last + 1)"
         scheduleProjectSave()
@@ -475,9 +517,71 @@ final class EditorModel: ObservableObject {
     func clearTrim() {
         guard !isBusy else { return }
         pause()
-        trim = nil
-        status = "영상 전체 구간을 사용합니다."
+        trim = currentCut?.bounds
+        status = currentCut == nil ? "영상 전체 구간을 사용합니다." : "이 컷의 전체 구간을 사용합니다."
         scheduleProjectSave()
+    }
+
+    func splitAtPlayhead() {
+        guard canSplitAtPlayhead, let clip, let activeTrim else { return }
+        let splitFrame = frameIndex
+        pause()
+        var next = recordedCuts
+        if next.isEmpty {
+            next = [CutSegment(bounds: .entire(clip.frames), trim: activeTrim, tracking: result, cinematic: cinematicSettings)]
+        }
+        let index = next.firstIndex { $0.id == activeCutID } ?? 0
+        guard let split = next[index].split(before: splitFrame) else { return }
+        next.replaceSubrange(index...index, with: [split.left, split.right])
+        cuts = next
+        activateCut(split.right)
+        status = "\(splitFrame + 1)번 프레임 앞에서 나눴습니다."
+    }
+
+    func selectCut(_ id: UUID) {
+        guard id != activeCutID, !isBusy, let next = cuts.first(where: { $0.id == id }) else { return }
+        pause()
+        cuts = recordedCuts
+        activateCut(next)
+        if let index = cuts.firstIndex(where: { $0.id == id }) { status = "컷 \(index + 1)을 열었습니다." }
+    }
+
+    private func activateCut(_ cut: CutSegment) {
+        guard let clip else { return }
+        activeCutID = cut.id
+        frameIndex = cut.trim.indices(in: clip.frames).lowerBound
+        trim = cut.trim
+        subjectSelection = nil
+        correctingFrame = nil
+        pointPicker = nil
+        cinematicSelectionDraft = nil
+        result = cut.tracking
+        trackingPreview = nil
+        cinematic = cut.cinematic.edit
+        cinematicTarget = cut.cinematic.target
+        cinematicTracking = nil
+        isCinematicEnabled = cut.cinematic.enabled
+        cinematicZoomLimit = cut.cinematic.zoomLimit
+        cinematicSpeedEnabled = cut.cinematic.speedEnabled
+        loadPreview()
+        scheduleProjectSave()
+
+        if cut.tracking != nil || cut.cinematic.edit?.subject != nil {
+            isOpeningCut = true
+            Task {
+                defer { isOpeningCut = false }
+                do {
+                    if let result = cut.tracking {
+                        trackingPreview = try await TrackingPreview.prepare(result: result, geometry: clip.geometry)
+                    }
+                    if let subject = cut.cinematic.edit?.subject {
+                        cinematicTracking = try await TrackingPreview.prepare(result: subject, geometry: clip.geometry)
+                    }
+                } catch {
+                    status = "컷의 추적 결과를 읽지 못했습니다. 피사체를 다시 분석하세요."
+                }
+            }
+        }
     }
 
     func playKeptRange() {
@@ -513,7 +617,7 @@ final class EditorModel: ObservableObject {
                 syncPlaybackTime()
             } else {
                 pause()
-                showError(MediaError.frameUnavailable)
+                status = "이 위치에서 재생을 시작하지 못했습니다. 프레임 확인 후 다시 재생하세요."
             }
         }
     }
@@ -526,7 +630,8 @@ final class EditorModel: ObservableObject {
             seek(to: keptFrames.upperBound)
             return
         }
-        let index = clip.frames.index(atOrBefore: time)
+        let kept = keptFrames
+        let index = min(kept.upperBound, max(kept.lowerBound, clip.frames.index(atOrBefore: time)))
         if frameIndex != index { frameIndex = index }
         if player.timeControlStatus == .playing {
             let target = approachRate(at: time)
@@ -642,17 +747,18 @@ final class EditorModel: ObservableObject {
         }
         let sourceTime = clip.frames.timestamps[seedIndex]
         let composition = framing
+        let analysisFrames = currentCut == nil ? nil : editableFrames
         cinematicStage = .subject
-        cinematicProgress = TrackingProgress(processed: 0, total: clip.frames.timestamps.count)
+        cinematicProgress = TrackingProgress(processed: 0, total: analysisFrames?.count ?? clip.frames.timestamps.count)
         pointPicker = nil
         cinematicTask = Task {
             defer { cinematicTask = nil; cinematicProgress = nil; cinematicStage = nil }
             do {
-                let image = seed == nil ? (try? await PreviewFrame.image(in: clip.asset, at: sourceTime)) : nil
+                let image = seed == nil ? (try? await PreviewFrame.image(in: clip, at: sourceTime)) : nil
                 try Task.checkCancellation()
                 let (edit, motion) = try await CinematicEdit.analyze(clip: clip, startFrame: seedIndex, selection: seed,
                                                                    preview: image, requireSubject: manualTarget != nil,
-                                                                   framing: composition) { stage, progress in
+                                                                   framing: composition, frames: analysisFrames) { stage, progress in
                     self.cinematicStage = stage
                     self.cinematicProgress = progress
                 }
@@ -691,18 +797,28 @@ final class EditorModel: ObservableObject {
         player.currentItem?.cancelPendingSeeks()
     }
 
-    private func loadPreview() {
+    func retryPreview() { loadPreview() }
+
+    private func loadPreview(coalesce: Bool = false) {
         previewTask?.cancel()
-        preview = nil
         previewError = nil
         guard let clip, let currentTime else { return }
+        let key = NSNumber(value: frameIndex)
+        if let cached = previewCache.object(forKey: key) {
+            preview = cached
+            previewLoading = false
+            return
+        }
+        preview = nil
         let masks = plateMasks?.masks(at: frameIndex) ?? []
         let cover = plateCover
         previewLoading = true
         previewTask = Task {
             do {
-                let image = try await PreviewFrame.image(in: clip.asset, at: currentTime, masks: masks, cover: cover)
+                if coalesce { try await Task.sleep(for: .milliseconds(35)) }
+                let image = try await PreviewFrame.image(in: clip, at: currentTime, masks: masks, cover: cover)
                 guard !Task.isCancelled else { return }
+                previewCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
                 preview = image
             } catch {
                 guard !Task.isCancelled else { return }
@@ -717,7 +833,8 @@ final class EditorModel: ObservableObject {
         let start = frameIndex
         let mode = trackingMode
         let prefix = correctingFrame == start ? result : nil
-        progress = TrackingProgress(processed: 0, total: clip.frames.timestamps.count - start)
+        let last = editableFrames.upperBound
+        progress = TrackingProgress(processed: 0, total: last - start + 1)
         status = "선택 영역을 분석하는 중입니다."
         trackingTask = Task {
             defer {
@@ -726,7 +843,7 @@ final class EditorModel: ObservableObject {
             }
             do {
                 let tracked = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: subjectSelection.bounds,
-                                                              displayOutline: subjectSelection.trackingOutline, mode: mode) {
+                                                              displayOutline: subjectSelection.trackingOutline, mode: mode, through: last) {
                     self.progress = $0
                 }
                 let next = prefix?.replacingSuffix(with: tracked) ?? tracked
@@ -815,6 +932,7 @@ final class EditorModel: ObservableObject {
     }
 
     func refreshPlateCover() {
+        previewCache.removeAllObjects()
         refreshPlaybackComposition()
         if !isPlaying { loadPreview() }
     }
@@ -837,16 +955,23 @@ final class EditorModel: ObservableObject {
 
     func deliverMovie(
         to destination: MovieDestination, original: Bool, container: VideoPhotoExport.Container = .mov,
-        colorPolicy: VideoPhotoExport.ColorPolicy = .original
+        colorPolicy: VideoPhotoExport.ColorPolicy = .original, allCuts: Bool = false
     ) {
-        guard let clip, !isBusy else { return }
+        guard let clip, !isBusy, !allCuts || (!cuts.isEmpty && !original) else { return }
         pause()
         if original, destination == .files {
             movieDelivery = MovieDelivery(source: clip.source)
             return
         }
         isSavingMovie = true
-        status = "내보낼 영상을 준비하는 중입니다."
+        let jobs: [(number: Int?, cut: CutSegment?)]
+        if allCuts {
+            jobs = recordedCuts.enumerated().map { ($0.offset + 1, $0.element) }
+        } else {
+            jobs = [(cuts.firstIndex { $0.id == activeCutID }.map { $0 + 1 }, nil)]
+        }
+        movieProgress = allCuts ? TrackingProgress(processed: 0, total: jobs.count) : nil
+        status = allCuts ? "각 컷을 별도 영상으로 준비합니다." : "내보낼 영상을 준비하는 중입니다."
         let appearance = VideoPhotoExport.Appearance(
             plates: plateMasks, cover: plateCover, tracking: playbackSubject,
             lockStrength: effectiveLockStrength, zoom: previewZoom, speedStrength: effectiveSpeedStrength,
@@ -857,6 +982,7 @@ final class EditorModel: ObservableObject {
         saveTask = Task {
             defer {
                 isSavingMovie = false
+                movieProgress = nil
                 saveTask = nil
             }
             do {
@@ -865,15 +991,33 @@ final class EditorModel: ObservableObject {
                 if original {
                     delivery = MovieDelivery(source: clip.source)
                 } else {
-                    delivery = try MovieDelivery(sourceName: clip.metadata.fileName, container: container)
-                    try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: colorPolicy,
-                                                      container: container, trim: trimmedRange, to: delivery.url)
+                    delivery = try MovieDelivery(sourceName: clip.metadata.fileName, container: container,
+                                                 cutNumbers: jobs.map { $0.number })
+                    for (index, job) in jobs.enumerated() {
+                        try Task.checkCancellation()
+                        do {
+                            let look: VideoPhotoExport.Appearance
+                            if let cut = job.cut, cut.id != activeCutID {
+                                look = try await exportAppearance(for: cut, clip: clip, base: appearance)
+                            } else { look = appearance }
+                            try await VideoPhotoExport.render(clip: clip, appearance: look, colorPolicy: colorPolicy,
+                                                              container: container, trim: job.cut?.trim ?? trimmedRange,
+                                                              to: delivery.urls[index])
+                        } catch {
+                            try Task.checkCancellation()
+                            if let number = job.number {
+                                throw CutExportError(number: number, reason: error.localizedDescription)
+                            }
+                            throw error
+                        }
+                        if allCuts { movieProgress = TrackingProgress(processed: index + 1, total: jobs.count) }
+                    }
                 }
                 try Task.checkCancellation()
                 switch destination {
                 case .photos:
-                    try await PhotoLibrarySave.save(delivery.url, type: .video)
-                    status = "사진 앱에 영상을 저장했습니다."
+                    try await PhotoLibrarySave.save(delivery.urls, type: .video)
+                    status = "사진 앱에 영상 \(delivery.urls.count)개를 저장했습니다."
                 case .files:
                     movieDelivery = delivery
                     status = "파일을 저장할 위치를 선택하세요."
@@ -887,10 +1031,34 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    private struct CutExportError: LocalizedError {
+        let number: Int
+        let reason: String
+        var errorDescription: String? { "컷 \(number) 저장 중 오류가 발생했습니다.\n\(reason)" }
+    }
+
+    private func exportAppearance(for cut: CutSegment, clip: VideoClip,
+                                  base: VideoPhotoExport.Appearance) async throws -> VideoPhotoExport.Appearance {
+        let cinematic = cut.cinematic.enabled ? cut.cinematic.edit : nil
+        var appearance = base
+        appearance.cinematicPlan = cinematic?.plan
+        appearance.cinematicZoomLimit = cut.cinematic.zoomLimit
+        appearance.cameraMotion = cinematic == nil && isCameraStabilizationEnabled ? cameraMotion : nil
+        let tracked = cinematic == nil ? cut.tracking : cinematic?.subject
+        if let tracked { appearance.tracking = try await TrackingPreview.prepare(result: tracked, geometry: clip.geometry) }
+        else { appearance.tracking = nil }
+        appearance.lockStrength = cinematic == nil && appearance.cameraMotion == nil && isSubjectLockEnabled ? subjectLockStrength : 0
+        if appearance.tracking?.canBalanceApproach == true {
+            appearance.speedStrength = cinematic == nil ? (isApproachBalanceEnabled ? approachBalanceStrength : 0)
+                : (cut.cinematic.speedEnabled ? 1 : 0)
+        } else { appearance.speedStrength = 0 }
+        return appearance
+    }
+
     func finishMovieDelivery(saved: Bool) {
-        guard movieDelivery != nil else { return }
+        guard let delivery = movieDelivery else { return }
         movieDelivery = nil
-        status = saved ? "파일 앱에 영상을 저장했습니다." : "파일 저장을 취소했습니다."
+        status = saved ? "파일 앱에 영상 \(delivery.urls.count)개를 저장했습니다." : "파일 저장을 취소했습니다."
     }
 
     func cancelMovieSave() {

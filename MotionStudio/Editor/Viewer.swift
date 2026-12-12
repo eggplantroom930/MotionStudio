@@ -79,7 +79,13 @@ struct Viewer: View {
                     } else if model.previewLoading {
                         ProgressView("프레임 읽는 중")
                     } else if let error = model.previewError {
-                        ContentUnavailableView("프레임을 열 수 없습니다", systemImage: "exclamationmark.triangle", description: Text(error))
+                        ContentUnavailableView {
+                            Label("프레임을 열 수 없습니다", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(error)
+                        } actions: {
+                            Button("다시 읽기", action: model.retryPreview).buttonStyle(.bordered)
+                        }
                     }
                 }
                 .frame(width: size.width, height: size.height)

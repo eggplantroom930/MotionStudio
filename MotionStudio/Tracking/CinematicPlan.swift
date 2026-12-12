@@ -44,8 +44,7 @@ struct CinematicPlan: Codable, Equatable {
 
     static func make(clip: VideoClip, tracking: TrackingPreview?, camera: CameraStabilization,
                      framing: StabilizationFraming) throws -> CinematicPlan {
-        let times = clip.frames.timestamps
-        guard camera.corrections.count == times.count else { throw MediaError.invalidFrameTiming }
+        let times = camera.corrections.map { $0.time.time }
         var motion: [CGPoint] = []
         var subjectResidual: [CGPoint] = []
         motion.reserveCapacity(times.count)
