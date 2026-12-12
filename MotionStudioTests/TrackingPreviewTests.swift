@@ -81,7 +81,7 @@ final class TrackingPreviewTests: XCTestCase {
                    x: 25 + CGFloat(index) * 0.3 + (index.isMultiple(of: 2) ? 3 : -3))
         }
         let preview = try await makePreview(samples: samples)
-        let viewport = StabilizationViewport(zoom: 1.5, edges: .fill, maximumShift: preview.maximumShift)
+        let viewport = StabilizationViewport(zoom: 1.5, edges: .fill)
         let positions = try (10...25).map { index in
             let frame = try XCTUnwrap(preview.frame(at: CMTime(value: Int64(index), timescale: 30),
                                                     strength: 1, cropMargin: viewport.cropMargin))

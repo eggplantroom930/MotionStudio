@@ -3,6 +3,8 @@ import Foundation
 struct ProjectSnapshot: Codable, Equatable {
     struct Edits: Codable, Equatable {
         var selection: PixelRect?
+        var shapedSelection: SubjectSelection?
+        var selectionShape: SubjectShape?
         var correctingFrame: Int?
         var tracking: TrackingResult?
         var masks: PlateTrackResult?

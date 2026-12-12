@@ -43,6 +43,14 @@ struct VideoGeometry {
         rect.applying(encodedToDisplay).applying(scale(from: displaySize))
     }
 
+    func encodedPoint(fromDisplay point: CGPoint) -> CGPoint {
+        point.applying(scale(to: displaySize)).applying(encodedToDisplay.inverted()).applying(scale(from: encodedSize))
+    }
+
+    func displayPoint(fromSourcePixels point: PixelPoint) -> CGPoint {
+        CGPoint(x: point.x, y: point.y).applying(encodedToDisplay).applying(scale(from: displaySize))
+    }
+
     var exifOrientation: CGImagePropertyOrientation {
         if encodedToDisplay.a == 1 { return encodedToDisplay.d == 1 ? .up : .downMirrored }
         if encodedToDisplay.a == -1 { return encodedToDisplay.d == -1 ? .down : .upMirrored }

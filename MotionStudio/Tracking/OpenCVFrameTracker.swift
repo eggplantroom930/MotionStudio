@@ -8,8 +8,9 @@ import OpenCVTrackingBridge
 final class OpenCVFrameTracker: FrameTracking {
     private let tracker: OpaquePointer
     private let geometry: VideoGeometry
+    private let polygonSize: Int
 
-    init(mode: TrackingMode, region: CGRect, geometry: VideoGeometry) throws {
+    init(mode: TrackingMode, region: CGRect, geometry: VideoGeometry, encodedOutline: [CGPoint]?) throws {
         let nativeMode: Int32
         switch mode {
         case .opticalFlowFast: nativeMode = 0
@@ -20,8 +21,19 @@ final class OpenCVFrameTracker: FrameTracking {
         guard let tracker = ms_cv_tracker_create(nativeMode, region.minX, 1 - region.maxY, region.width, region.height) else {
             throw TrackingBackendError.processingFailed
         }
+        if let encodedOutline {
+            let polygon = encodedOutline.map { MSOpenCVPoint(x: $0.x, y: $0.y) }
+            let accepted = polygon.withUnsafeBufferPointer { buffer in
+                ms_cv_tracker_set_mask(tracker, buffer.baseAddress, buffer.count)
+            }
+            guard accepted == 1 else {
+                ms_cv_tracker_destroy(tracker)
+                throw MediaError.unsupportedGeometry
+            }
+        }
         self.tracker = tracker
         self.geometry = geometry
+        polygonSize = encodedOutline?.count ?? 0
     }
 
     deinit { ms_cv_tracker_destroy(tracker) }
@@ -45,7 +57,17 @@ final class OpenCVFrameTracker: FrameTracking {
             candidateCount: Int(result.candidates), rotationDegrees: result.rotation_degrees, scale: result.scale,
             reacquired: result.reacquired != 0
         )
-        return FrameObservation(bounds: bounds, confidence: Float(result.confidence), motion: motion)
+        var outline: [PixelPoint]?
+        if polygonSize > 0 {
+            var polygon = Array(repeating: MSOpenCVPoint(), count: polygonSize)
+            let count = polygon.withUnsafeMutableBufferPointer { buffer in
+                ms_cv_tracker_copy_mask(tracker, buffer.baseAddress, buffer.count)
+            }
+            if count == polygonSize {
+                outline = polygon.map { PixelPoint(x: $0.x * source.width, y: $0.y * source.height) }
+            }
+        }
+        return FrameObservation(bounds: bounds, confidence: Float(result.confidence), motion: motion, outline: outline)
     }
 }
 #endif

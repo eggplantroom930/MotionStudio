@@ -74,7 +74,7 @@ enum VideoPhotoExport {
         var edges: StabilizationEdges = .black
 
         var viewport: StabilizationViewport {
-            .init(zoom: zoom, edges: edges, maximumShift: (tracking?.maximumShift ?? 0) * CGFloat(lockStrength))
+            .init(zoom: zoom, edges: edges)
         }
     }
 
@@ -97,7 +97,7 @@ enum VideoPhotoExport {
             let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover)
             let offset = appearance.tracking?.frame(at: time, strength: appearance.lockStrength,
                                                     cropMargin: viewport.cropMargin)?.translation ?? .zero
-            let output = transform(masked, viewport: viewport.transform(translation: offset))
+            let output = renderViewport(masked, transform: viewport.transform(translation: offset), edges: viewport.edges)
             request.finish(with: output, context: nil)
         }
         composition.renderSize = clip.geometry.displaySize
@@ -150,12 +150,15 @@ enum VideoPhotoExport {
         try await verify(destination, against: clip, color: color, retiming: retiming)
     }
 
-    private static func transform(_ image: CIImage, viewport: ViewportTransform) -> CIImage {
-        guard viewport.translation != .zero || viewport.zoom != 1 else { return image }
+    static func renderViewport(_ image: CIImage, transform: ViewportTransform, edges: StabilizationEdges) -> CIImage {
+        guard transform.translation != .zero || transform.zoom != 1 else { return image }
         let extent = image.extent
-        let transform = viewport.coreImageTransform(in: extent)
+        let affine = transform.coreImageTransform(in: extent)
+        if edges == .fill {
+            return image.clampedToExtent().transformed(by: affine).cropped(to: extent)
+        }
         let background = CIImage(color: .black).cropped(to: extent)
-        return image.transformed(by: transform).composited(over: background).cropped(to: extent)
+        return image.transformed(by: affine).composited(over: background).cropped(to: extent)
     }
 
     private static func verify(_ url: URL, against clip: VideoClip, color: ColorTags, retiming: SpeedRetiming?) async throws {

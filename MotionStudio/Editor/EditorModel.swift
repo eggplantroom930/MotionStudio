@@ -8,7 +8,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var preview: CGImage?
     @Published private(set) var previewLoading = false
     @Published private(set) var previewError: String?
-    @Published private(set) var selection: CGRect?
+    @Published private(set) var subjectSelection: SubjectSelection?
+    @Published private(set) var selectionShape: SubjectShape = .rectangle
     @Published private(set) var result: TrackingResult?
     @Published private(set) var trackingPreview: TrackingPreview?
     @Published private(set) var correctingFrame: Int?
@@ -47,12 +48,15 @@ final class EditorModel: ObservableObject {
     var isBusy: Bool { isTracking || isImporting || plateProgress != nil || isSavingMovie }
     var canSelect: Bool { preview != nil && !isPlaying && !isBusy }
     var currentTime: CMTime? { clip?.frames.timestamps[frameIndex] }
+    var selection: CGRect? { subjectSelection?.bounds }
+    var selectionTrackingModes: [TrackingMode] {
+        selectionShape == .rectangle ? TrackingMode.available : TrackingMode.available.filter { $0 != .vision }
+    }
 
     var currentSample: TrackSample? { result?.sample(at: frameIndex) }
     var effectiveLockStrength: Double { isSubjectLockEnabled ? subjectLockStrength : 0 }
     var stabilizationViewport: StabilizationViewport {
-        .init(zoom: CGFloat(previewZoom), edges: stabilizationEdges,
-              maximumShift: (trackingPreview?.maximumShift ?? 0) * CGFloat(effectiveLockStrength))
+        .init(zoom: CGFloat(previewZoom), edges: stabilizationEdges)
     }
     var effectiveSpeedStrength: Double {
         isApproachBalanceEnabled && trackingPreview?.canBalanceApproach == true ? approachBalanceStrength : 0
@@ -62,9 +66,13 @@ final class EditorModel: ObservableObject {
             || (trackingPreview != nil && effectiveLockStrength > 0)
     }
     var needsRec709ForMovie: Bool { VideoFormat.isXVYCCTransfer(clip?.metadata.transferFunction) }
+    var compositesPlaybackViewport: Bool {
+        stabilizationEdges == .fill && (previewZoom != 1 || (trackingPreview != nil && effectiveLockStrength > 0))
+    }
 
-    func importVideo(_ load: () async throws -> VideoClip) async {
-        guard !isBusy else { return }
+    @discardableResult
+    func importVideo(_ load: () async throws -> VideoClip) async -> Bool {
+        guard !isBusy else { return false }
         pause()
         isImporting = true
         defer { isImporting = false }
@@ -83,13 +91,15 @@ final class EditorModel: ObservableObject {
                 install(next, project: nil, snapshot: snapshot, motion: nil)
                 status = "프로젝트를 자동 저장하지 못했습니다."
                 showError(error)
-                return
+                return true
             }
             status = "미리보기에서 피사체를 탭하거나 영역을 드래그하세요."
+            return true
         } catch is CancellationError {
-            return
+            return false
         } catch {
             showError(error)
+            return false
         }
     }
 
@@ -99,8 +109,9 @@ final class EditorModel: ObservableObject {
         catch { showError(error) }
     }
 
-    func openProject(_ project: RecentProject, revision: UUID? = nil) async {
-        guard !isBusy else { return }
+    @discardableResult
+    func openProject(_ project: RecentProject, revision: UUID? = nil) async -> Bool {
+        guard !isBusy else { return false }
         pause()
         isImporting = true
         defer { isImporting = false }
@@ -116,9 +127,13 @@ final class EditorModel: ObservableObject {
             install(next, project: stored, snapshot: snapshot, motion: motion)
             if revision != nil { await flushProject() }
             status = revision == nil ? "프로젝트를 다시 열었습니다." : "선택한 편집 기록을 복원했습니다."
+            return true
         } catch is CancellationError {
-            return
-        } catch { showError(error) }
+            return false
+        } catch {
+            showError(error)
+            return false
+        }
     }
 
     private func install(_ next: VideoClip, project: RecentProject?, snapshot: ProjectSnapshot, motion: TrackingPreview?) {
@@ -133,13 +148,15 @@ final class EditorModel: ObservableObject {
         if let project { updateRecent(project) }
         let edits = snapshot.edits
         frameIndex = max(0, min(snapshot.frameIndex, next.frames.timestamps.count - 1))
-        selection = edits.selection?.rect
+        subjectSelection = edits.shapedSelection ?? edits.selection.map { SubjectSelection(shape: .rectangle, bounds: $0.rect) }
+        selectionShape = subjectSelection?.shape ?? edits.selectionShape ?? .rectangle
         correctingFrame = edits.correctingFrame
         result = edits.tracking
         trackingPreview = motion
         plateMasks = edits.masks
         plateCover = edits.cover
         trackingMode = edits.trackingMode
+        normalizeTrackingMode()
         isSubjectLockEnabled = edits.lockEnabled
         subjectLockStrength = edits.lockStrength
         isApproachBalanceEnabled = edits.speedEnabled
@@ -151,7 +168,8 @@ final class EditorModel: ObservableObject {
 
     private var projectSnapshot: ProjectSnapshot {
         ProjectSnapshot(frameIndex: frameIndex, edits: .init(
-            selection: selection.map(PixelRect.init), correctingFrame: correctingFrame, tracking: result,
+            selection: selection.map(PixelRect.init), shapedSelection: subjectSelection, selectionShape: selectionShape,
+            correctingFrame: correctingFrame, tracking: result,
             masks: plateMasks, cover: plateCover, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
             lockStrength: subjectLockStrength, speedEnabled: isApproachBalanceEnabled, speedStrength: approachBalanceStrength,
             zoom: previewZoom, edges: stabilizationEdges
@@ -191,26 +209,41 @@ final class EditorModel: ObservableObject {
         projects.sort { $0.updatedAt > $1.updatedAt }
     }
 
-    func select(_ region: CGRect) {
-        guard canSelect, !region.isEmpty else { return }
-        selection = region
+    func setSelectionShape(_ shape: SubjectShape) {
+        guard !isBusy, !isPlaying else { return }
+        selectionShape = shape
+        if let selection { subjectSelection = SubjectSelection(shape: shape, bounds: selection) }
+        normalizeTrackingMode()
+        scheduleProjectSave()
+    }
+
+    private func normalizeTrackingMode() {
+        if !selectionTrackingModes.contains(trackingMode), let mode = selectionTrackingModes.first {
+            trackingMode = selectionTrackingModes.contains(.opticalFlowAccurate) ? .opticalFlowAccurate : mode
+        }
+    }
+
+    func select(_ region: SubjectSelection) {
+        guard canSelect, !region.bounds.isEmpty else { return }
+        subjectSelection = region
         status = "선택한 프레임에서 정방향 추적을 시작할 수 있습니다."
         scheduleProjectSave()
     }
 
     func adjustSelection(_ component: SelectionComponent, value: Double) {
-        guard canSelect, let selection else { return }
-        self.selection = component.setting(CGFloat(value), in: selection)
+        guard canSelect, let subjectSelection else { return }
+        let target = component.setting(CGFloat(value), in: subjectSelection.bounds)
+        self.subjectSelection = subjectSelection.fitted(to: target)
         scheduleProjectSave()
     }
 
     func editTrackedRegion() {
         guard canSelect, let clip, let result else { return }
         let sample = currentSample?.bounds != nil ? currentSample : result.samples.first
-        guard let sample, let bounds = sample.bounds else { return }
+        guard let sample, sample.bounds != nil else { return }
         seek(to: sample.frameIndex)
         correctingFrame = nil
-        selection = clip.geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
+        editSelection(from: sample, geometry: clip.geometry)
         status = "영역을 조정한 뒤 정방향 추적을 다시 시작하세요."
         scheduleProjectSave()
     }
@@ -218,17 +251,26 @@ final class EditorModel: ObservableObject {
     func startCorrection() {
         guard canSelect, let clip, let result, currentSample != nil else { return }
         correctingFrame = frameIndex
-        if selection == nil, let bounds = currentSample?.bounds ?? result.sample(at: frameIndex - 1)?.bounds {
-            selection = clip.geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
+        if subjectSelection == nil, let sample = currentSample?.bounds == nil ? result.sample(at: frameIndex - 1) : currentSample {
+            editSelection(from: sample, geometry: clip.geometry)
         }
         status = "현재 프레임의 영역을 고친 뒤 수정 적용을 누르세요."
         scheduleProjectSave()
     }
 
+    private func editSelection(from sample: TrackSample, geometry: VideoGeometry) {
+        guard let bounds = sample.bounds else { return }
+        let box = geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
+        subjectSelection = sample.outline.flatMap { SubjectSelection(trackedOutline: $0.map(geometry.displayPoint(fromSourcePixels:))) }
+            ?? SubjectSelection(shape: selectionShape, bounds: box)
+        selectionShape = subjectSelection?.shape ?? selectionShape
+        normalizeTrackingMode()
+    }
+
     func resetSubject() {
         guard !isBusy, clip != nil else { return }
         pause()
-        selection = nil
+        subjectSelection = nil
         result = nil
         correctingFrame = nil
         trackingPreview = nil
@@ -245,7 +287,7 @@ final class EditorModel: ObservableObject {
             return
         }
         if target != frameIndex {
-            selection = nil
+            subjectSelection = nil
             correctingFrame = nil
         }
         frameIndex = target
@@ -259,9 +301,10 @@ final class EditorModel: ObservableObject {
             return
         }
         guard !isBusy, let clip, let currentTime else { return }
-        selection = nil
+        subjectSelection = nil
         correctingFrame = nil
         let target = frameIndex == clip.frames.timestamps.count - 1 ? clip.frames.timestamps[0] : currentTime
+        refreshPlaybackComposition()
         isPlaying = true
         previewTask?.cancel()
         playbackTask = Task {
@@ -346,7 +389,7 @@ final class EditorModel: ObservableObject {
     }
 
     func beginTracking() {
-        guard canSelect, let clip, let selection else { return }
+        guard canSelect, let clip, let subjectSelection else { return }
         let start = frameIndex
         let mode = trackingMode
         let prefix = correctingFrame == start ? result : nil
@@ -358,7 +401,8 @@ final class EditorModel: ObservableObject {
                 trackingTask = nil
             }
             do {
-                let tracked = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection, mode: mode) {
+                let tracked = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: subjectSelection.bounds,
+                                                              displayOutline: subjectSelection.trackingOutline, mode: mode) {
                     self.progress = $0
                 }
                 let next = prefix?.replacingSuffix(with: tracked) ?? tracked
@@ -366,7 +410,7 @@ final class EditorModel: ObservableObject {
                 try Task.checkCancellation()
                 result = next
                 trackingPreview = motion
-                self.selection = nil
+                self.subjectSelection = nil
                 correctingFrame = nil
                 scheduleProjectSave()
                 if prefix != nil, tracked.termination == .endOfClip {
@@ -395,7 +439,7 @@ final class EditorModel: ObservableObject {
 
     func scanPlates(manual: Bool = false) {
         guard let clip, !isBusy else { return }
-        let region = manual ? selection : nil
+        let region = manual ? subjectSelection : nil
         if manual, region == nil { return }
         pause()
         let start = manual ? frameIndex : 0
@@ -409,7 +453,8 @@ final class EditorModel: ObservableObject {
             do {
                 let masks: PlateTrackResult
                 if let region {
-                    let manual = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: region) {
+                    let manual = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: region.bounds,
+                                                                displayOutline: region.trackingOutline) {
                         self.plateProgress = $0
                     }
                     let existing = plateMasks ?? PlateTrackResult(regions: Array(repeating: [], count: clip.frames.timestamps.count))
@@ -446,15 +491,23 @@ final class EditorModel: ObservableObject {
     }
 
     func refreshPlateCover() {
+        refreshPlaybackComposition()
+        if !isPlaying { loadPreview() }
+    }
+
+    func refreshPlaybackComposition() {
         guard let clip, let item = player.currentItem else { return }
-        if let masks = plateMasks, masks.hasDetections {
-            item.videoComposition = VideoPhotoExport.composition(
-                clip: clip, appearance: .init(plates: masks, cover: plateCover), preview: true
-            )
+        if compositesPlaybackViewport {
+            item.videoComposition = VideoPhotoExport.composition(clip: clip, appearance: .init(
+                plates: plateMasks, cover: plateCover, tracking: trackingPreview,
+                lockStrength: effectiveLockStrength, zoom: previewZoom, edges: stabilizationEdges
+            ), preview: true)
+        } else if let masks = plateMasks, masks.hasDetections {
+            item.videoComposition = VideoPhotoExport.composition(clip: clip,
+                appearance: .init(plates: masks, cover: plateCover), preview: true)
         } else {
             item.videoComposition = nil
         }
-        if !isPlaying { loadPreview() }
     }
 
     func deliverMovie(

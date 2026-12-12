@@ -76,6 +76,24 @@ final class OpenCVTrackingTests: XCTestCase {
         }
     }
 
+    func testOpenCVTracksTheSelectedDiamondAndExportsItsMovingOutline() async throws {
+        let clip = try await openFixture("opencv-motion")
+        let diamond = SubjectSelection(shape: .diamond, bounds: seedRegion)
+        let result = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: diamond.bounds,
+                                                   displayOutline: diamond.vertices, mode: .opticalFlowFast) { _ in }
+        XCTAssertEqual(result.termination, .endOfClip)
+        XCTAssertEqual(result.samples.count, clip.frames.timestamps.count)
+        let seed = try XCTUnwrap(result.samples.first?.outline)
+        let last = try XCTUnwrap(result.samples.last?.outline)
+        XCTAssertEqual(seed.count, 4)
+        XCTAssertEqual(last.count, 4)
+        XCTAssertEqual(try XCTUnwrap(seed.first).x, 122, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(seed.first).y, 50, accuracy: 0.001)
+        XCTAssertGreaterThan(last.map(\.x).reduce(0, +) / 4, 150)
+        let preview = try await TrackingPreview.prepare(result: result, geometry: clip.geometry)
+        XCTAssertEqual(preview.frame(at: clip.frames.timestamps[10], strength: 1)?.outline?.count, 4)
+    }
+
     private func openFixture(_ name: String) async throws -> VideoClip {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module

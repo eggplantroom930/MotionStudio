@@ -5,7 +5,7 @@ struct Viewer: View {
     @ObservedObject var model: EditorModel
     let openPhotos: () -> Void
     let openFiles: () -> Void
-    @GestureState private var dragRegion: CGRect?
+    @GestureState private var dragSelection: SubjectSelection?
 
     var body: some View {
         GeometryReader { geometry in
@@ -19,20 +19,19 @@ struct Viewer: View {
                 let viewport = model.stabilizationViewport
                 ZStack {
                     if model.isPlaying {
-                        PlayerSurface(player: model.player, tracking: tracking, strength: strength, viewport: viewport)
+                        PlayerSurface(player: model.player, tracking: tracking, strength: strength, viewport: viewport,
+                                      compositesViewport: model.compositesPlaybackViewport)
                     } else if let frame = model.preview {
                         let trackingFrame = model.currentTime.flatMap { tracking?.frame(at: $0, strength: strength, cropMargin: viewport.cropMargin) }
                         let transform = viewport.transform(translation: trackingFrame?.translation ?? .zero)
-                        let centered = transform.centered(in: size)
-                        let region = (dragRegion ?? model.selection ?? trackingFrame?.region).map(transform.visibleRegion)
-                        Image(decorative: frame, scale: 1)
-                            .resizable()
-                            .scaleEffect(viewport.zoom)
-                            .offset(x: centered.tx, y: centered.ty)
-                            .accessibilityLabel("영상 프레임")
+                        let selected = dragSelection ?? model.subjectSelection
+                        let region = (selected?.bounds ?? trackingFrame?.region).map(transform.visibleRegion)
+                        let outline = (selected?.trackingOutline ?? trackingFrame?.outline)?.map(transform.visiblePoint(for:))
+                        FrameViewportView(image: frame, transform: transform, edges: viewport.edges)
 
                         if let region {
-                            RegionOutline(region: region, size: size, isSelection: model.selection != nil || dragRegion != nil)
+                            RegionOutline(region: region, outline: outline, size: size, isSelection: selected != nil,
+                                          vertexHandles: selected?.shape.editsVertices == true)
                         }
                         if model.canSelect {
                             Color.clear
@@ -68,32 +67,52 @@ struct Viewer: View {
 
     private func selectionGesture(in size: CGSize, transform: ViewportTransform) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
-            .updating($dragRegion) { drag, region, _ in
+            .updating($dragSelection) { drag, region, _ in
                 region = self.region(from: drag, in: size, transform: transform)
             }
             .onEnded {
-                model.select(region(from: $0, in: size, transform: transform))
+                if let selected = region(from: $0, in: size, transform: transform) { model.select(selected) }
             }
     }
 
-    private func region(from drag: DragGesture.Value, in size: CGSize, transform: ViewportTransform) -> CGRect {
-        guard size.width > 0, size.height > 0 else { return .zero }
+    private func region(from drag: DragGesture.Value, in size: CGSize, transform: ViewportTransform) -> SubjectSelection? {
+        guard size.width > 0, size.height > 0 else { return nil }
         let start = drag.startLocation
         let end = drag.location
-        let selection = model.selection
+        let selection = model.subjectSelection
         let startVisible = CGPoint(x: start.x / size.width, y: start.y / size.height)
         let endVisible = CGPoint(x: end.x / size.width, y: end.y / size.height)
-        let operation = RegionSelection.drag(at: startVisible, in: selection.map(transform.visibleRegion),
+        let startSource = transform.sourcePoint(for: startVisible)
+        let endSource = transform.sourcePoint(for: endVisible)
+        let minimum = CGSize(width: 8 / (size.width * transform.zoom), height: 8 / (size.height * transform.zoom))
+        let operation: RegionSelection.Drag
+        if let selection, selection.shape.editsVertices {
+            let distances = selection.vertices.map { vertex in
+                let point = transform.visiblePoint(for: vertex)
+                return hypot((point.x - startVisible.x) * size.width, (point.y - startVisible.y) * size.height)
+            }
+            let bounds = transform.visibleRegion(for: selection.bounds)
+            let handleRadius = min(20, max(8, min(bounds.width * size.width, bounds.height * size.height) / 4))
+            if let closest = distances.indices.min(by: { distances[$0] < distances[$1] }), distances[closest] <= handleRadius {
+                return selection.movingVertex(closest, by: CGPoint(x: endSource.x - startSource.x, y: endSource.y - startSource.y))
+            }
+            operation = selection.contains(startSource) ? .move : .draw
+        } else {
+            operation = RegionSelection.drag(at: startVisible, in: selection.map { transform.visibleRegion(for: $0.bounds) },
                                              tolerance: CGSize(width: 20 / size.width, height: 20 / size.height))
+        }
+        let box: CGRect
         if case .draw = operation, hypot(end.x - start.x, end.y - start.y) < 8 {
             let edge = min(size.width, size.height) * 0.13
             let tap = CGRect(x: (start.x - edge / 2) / size.width, y: (start.y - edge / 2) / size.height,
                              width: edge / size.width, height: edge / size.height)
-            return transform.sourceRegion(for: tap)
+            box = transform.sourceRegion(for: tap)
+        } else {
+            box = RegionSelection.update(operation, region: selection?.bounds, start: startSource, end: endSource, minimum: minimum)
         }
-        return RegionSelection.update(operation, region: selection, start: transform.sourcePoint(for: startVisible),
-                                      end: transform.sourcePoint(for: endVisible),
-                                      minimum: CGSize(width: 8 / (size.width * transform.zoom), height: 8 / (size.height * transform.zoom)))
+        guard !box.isEmpty else { return nil }
+        if case .draw = operation { return SubjectSelection(shape: model.selectionShape, bounds: box) }
+        return selection?.fitted(to: box)
     }
 
     private func fittedSize(_ source: CGSize, in available: CGSize) -> CGSize {
@@ -104,32 +123,51 @@ struct Viewer: View {
 
 private struct RegionOutline: View {
     let region: CGRect
+    let outline: [CGPoint]?
     let size: CGSize
     let isSelection: Bool
+    let vertexHandles: Bool
 
     var body: some View {
         let color = isSelection ? Color.yellow : EditorPalette.accent
         ZStack {
-            RoundedRectangle(cornerRadius: 2)
-                .stroke(color, lineWidth: 2)
-                .frame(width: region.width * size.width, height: region.height * size.height)
-                .position(x: region.midX * size.width, y: region.midY * size.height)
+            if let outline, let first = outline.first {
+                Path { path in
+                    path.move(to: screenPoint(first))
+                    for point in outline.dropFirst() { path.addLine(to: screenPoint(point)) }
+                    path.closeSubpath()
+                }
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+            } else {
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(color, lineWidth: 2)
+                    .frame(width: region.width * size.width, height: region.height * size.height)
+                    .position(x: region.midX * size.width, y: region.midY * size.height)
+            }
             if isSelection {
-                let handles = [CGPoint(x: 0, y: 0), CGPoint(x: 0.5, y: 0), CGPoint(x: 1, y: 0),
-                               CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5),
-                               CGPoint(x: 0, y: 1), CGPoint(x: 0.5, y: 1), CGPoint(x: 1, y: 1)]
+                let handles = vertexHandles ? (outline ?? []) : boxHandles
                 ForEach(handles.indices, id: \.self) { index in
-                    let handle = handles[index]
                     Circle().fill(color)
                         .overlay { Circle().strokeBorder(.black.opacity(0.65), lineWidth: 1) }
                         .frame(width: 10, height: 10)
-                        .position(x: (region.minX + handle.x * region.width) * size.width,
-                                  y: (region.minY + handle.y * region.height) * size.height)
+                        .position(screenPoint(handles[index]))
                 }
             }
         }
         .frame(width: size.width, height: size.height)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private var boxHandles: [CGPoint] {
+        let x = [region.minX, region.midX, region.maxX]
+        let y = [region.minY, region.midY, region.maxY]
+        return [CGPoint(x: x[0], y: y[0]), CGPoint(x: x[1], y: y[0]), CGPoint(x: x[2], y: y[0]),
+                CGPoint(x: x[0], y: y[1]), CGPoint(x: x[2], y: y[1]),
+                CGPoint(x: x[0], y: y[2]), CGPoint(x: x[1], y: y[2]), CGPoint(x: x[2], y: y[2])]
+    }
+
+    private func screenPoint(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x * size.width, y: point.y * size.height)
     }
 }

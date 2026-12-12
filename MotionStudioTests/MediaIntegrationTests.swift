@@ -49,6 +49,8 @@ final class MediaIntegrationTests: XCTestCase {
         edited.edits.zoom = 1.4
         edited.edits.edges = .black
         edited.edits.selection = PixelRect(CGRect(x: 0.25, y: 0.2, width: 0.08, height: 0.15))
+        edited.edits.shapedSelection = SubjectSelection(shape: .diamond, bounds: edited.edits.selection!.rect)
+        edited.edits.selectionShape = .diamond
         let updated = try await store.save(id: record.id, snapshot: edited)
         edited.frameIndex = 3
         let seeked = try await store.save(id: record.id, snapshot: edited)

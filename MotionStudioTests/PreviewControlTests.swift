@@ -1,17 +1,50 @@
 import CoreGraphics
+import CoreImage
 import XCTest
 @testable import MotionStudio
 
 final class PreviewControlTests: XCTestCase {
-    func testAutomaticFillCoversTheFrameAtTheZoomLimit() {
-        let frame = ViewportTransform.bounds
-        let shift = CGVector(dx: 0.42, dy: -0.37)
-        let black = StabilizationViewport(zoom: 1, edges: .black, maximumShift: 0.42)
-        let fill = StabilizationViewport(zoom: 1, edges: .fill, maximumShift: 0.42)
-        XCTAssertFalse(black.transform(translation: shift).visibleRegion(for: frame).contains(frame))
-        XCTAssertEqual(fill.zoom, 2.5)
-        let covered = fill.transform(translation: shift).visibleRegion(for: frame).insetBy(dx: -0.000001, dy: -0.000001)
-        XCTAssertTrue(covered.contains(frame))
+    func testEdgeFillChangesOnlyUncoveredPixelsAndKeepsManualZoom() {
+        let extent = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let red = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: extent)
+        let green = CIImage(color: CIColor(red: 0, green: 1, blue: 0))
+            .cropped(to: CGRect(x: 5, y: 0, width: 3, height: 16))
+        let frame = green.composited(over: red)
+        let shift = CGVector(dx: 0.25, dy: 0)
+        let black = StabilizationViewport(zoom: 1, edges: .black)
+        let fill = StabilizationViewport(zoom: 1, edges: .fill)
+        XCTAssertEqual(fill.zoom, black.zoom)
+        XCTAssertEqual(fill.transform(translation: shift).translation, shift)
+        XCTAssertEqual(StabilizationViewport(zoom: 1.37, edges: .fill).zoom, 1.37, accuracy: 0.0001)
+
+        let context = CIContext()
+        func rgba(_ viewport: StabilizationViewport, x: CGFloat) -> [UInt8] {
+            let rendered = VideoPhotoExport.renderViewport(frame, transform: viewport.transform(translation: shift), edges: viewport.edges)
+            XCTAssertEqual(rendered.extent, extent)
+            var pixel = Array(repeating: UInt8.zero, count: 4)
+            pixel.withUnsafeMutableBytes { bytes in
+                context.render(rendered, toBitmap: bytes.baseAddress!, rowBytes: 4, bounds: CGRect(x: x, y: 8, width: 1, height: 1),
+                               format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            }
+            return pixel
+        }
+        XCTAssertLessThan(rgba(black, x: 0)[0], 8)
+        XCTAssertGreaterThan(rgba(fill, x: 0)[0], 230)
+        XCTAssertGreaterThan(rgba(fill, x: 10)[1], 230)
+        XCTAssertEqual(rgba(black, x: 10), rgba(fill, x: 10))
+    }
+
+    func testDiamondAndQuadrilateralCanMoveIndividualVertices() {
+        let bounds = CGRect(x: 0.2, y: 0.3, width: 0.4, height: 0.4)
+        let diamond = SubjectSelection(shape: .diamond, bounds: bounds)
+        XCTAssertTrue(diamond.contains(CGPoint(x: 0.4, y: 0.5)))
+        XCTAssertFalse(diamond.contains(CGPoint(x: 0.22, y: 0.32)))
+        let pulled = diamond.movingVertex(0, by: CGPoint(x: 0.04, y: -0.1))
+        XCTAssertEqual(pulled.vertices[0].y, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(Array(pulled.vertices.dropFirst()), Array(diamond.vertices.dropFirst()))
+        XCTAssertEqual(diamond.movingVertex(0, by: CGPoint(x: 0, y: 0.55)), diamond)
+        XCTAssertEqual(SubjectSelection(shape: .ellipse, bounds: bounds).trackingOutline?.count, 24)
+        XCTAssertEqual(SubjectSelection(shape: .triangle, bounds: bounds).trackingOutline?.count, 3)
     }
 
     func testSelectionCanMoveResizeAndDrawNarrowBoxes() {

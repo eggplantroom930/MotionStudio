@@ -40,15 +40,17 @@ struct TrackSample: Codable, Equatable {
     let bounds: PixelRect?
     let confidence: Float?
     let motion: TrackingMotion?
+    let outline: [PixelPoint]?
 
     init(frameIndex: Int, presentationTime: MediaTimestamp, state: State, bounds: PixelRect?, confidence: Float?,
-         motion: TrackingMotion? = nil) {
+         motion: TrackingMotion? = nil, outline: [PixelPoint]? = nil) {
         self.frameIndex = frameIndex
         self.presentationTime = presentationTime
         self.state = state
         self.bounds = bounds
         self.confidence = confidence
         self.motion = motion
+        self.outline = outline
     }
 }
 

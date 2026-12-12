@@ -3,6 +3,7 @@ import SwiftUI
 struct RecentProjectsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var model: EditorModel
+    let onOpened: () -> Void
 
     var body: some View {
         NavigationStack {
@@ -14,7 +15,7 @@ struct RecentProjectsView: View {
                     ForEach(model.projects) { project in
                         Button {
                             dismiss()
-                            Task { await model.openProject(project) }
+                            Task { if await model.openProject(project) { onOpened() } }
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "film")
@@ -34,7 +35,7 @@ struct RecentProjectsView: View {
                         ForEach(Array(project.revisions.dropFirst())) { revision in
                             Button {
                                 dismiss()
-                                Task { await model.openProject(project, revision: revision.id) }
+                                Task { if await model.openProject(project, revision: revision.id) { onOpened() } }
                             } label: {
                                 Label(revision.date.formatted(.dateTime.month().day().hour().minute().second()),
                                       systemImage: "clock.arrow.circlepath")

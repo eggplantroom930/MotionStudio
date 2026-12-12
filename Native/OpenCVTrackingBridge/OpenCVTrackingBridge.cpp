@@ -62,13 +62,20 @@ struct MSOpenCVTracker {
     std::vector<cv::KeyPoint> referenceKeys;
     std::vector<cv::Point2f> anchorCorners;
     std::vector<cv::Point2f> corners;
+    std::vector<cv::Point2f> normalizedSelectionMask;
+    std::vector<cv::Point2f> anchorMask;
+    std::vector<cv::Point2f> activeMask;
     std::vector<Match> support;
+
+    const std::vector<cv::Point2f>& maskedArea() const {
+        return activeMask.empty() ? corners : activeMask;
+    }
 
     void replenish(const cv::Mat& gray) {
         const int remaining = settings.featureLimit - static_cast<int>(support.size());
         if (remaining < settings.minimumInliers) return;
-        cv::Mat mask = regionMask(gray.size(), corners);
-        const cv::Rect2f bounds = boundsOf(corners);
+        cv::Mat mask = regionMask(gray.size(), maskedArea());
+        const cv::Rect2f bounds = boundsOf(maskedArea());
         const int spacing = std::max(3, cvRound(std::min(bounds.width, bounds.height) / 18));
         for (const auto& point : support) {
             cv::circle(mask, point.position, spacing, cv::Scalar(0), cv::FILLED);
@@ -89,11 +96,15 @@ struct MSOpenCVTracker {
         const float bottom = (selection.y + selection.height) * gray.rows;
         anchorCorners = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
         corners = anchorCorners;
+        for (const auto& point : normalizedSelectionMask) {
+            anchorMask.emplace_back(point.x * gray.cols, point.y * gray.rows);
+        }
+        activeMask = anchorMask;
         transform = cv::Mat::eye(3, 3, CV_64F);
         replenish(gray);
         if (settings.recover) {
             orb = cv::ORB::create(500, 1.2f, 8, 12, 0, 2, cv::ORB::HARRIS_SCORE, 23, 10);
-            orb->detectAndCompute(gray, regionMask(gray.size(), corners), referenceKeys, referenceDescriptors);
+            orb->detectAndCompute(gray, regionMask(gray.size(), maskedArea()), referenceKeys, referenceDescriptors);
         }
         previous = gray;
         return static_cast<int>(support.size()) >= settings.minimumInliers;
@@ -171,12 +182,16 @@ struct MSOpenCVTracker {
         const int count = cv::countNonZero(inliers);
         if (count < settings.minimumInliers || count * 2 < static_cast<int>(matches.size())) return false;
 
-        std::vector<cv::Point2f> nextCorners, projected;
+        std::vector<cv::Point2f> nextCorners, nextMask, projected;
         cv::perspectiveTransform(anchorCorners, nextCorners, nextTransform);
+        if (!anchorMask.empty()) cv::perspectiveTransform(anchorMask, nextMask, nextTransform);
         cv::perspectiveTransform(anchors, projected, nextTransform);
-        if (!std::all_of(nextCorners.begin(), nextCorners.end(), [&](const auto& point) { return contains(size, point); })
-            || !cv::isContourConvex(nextCorners)) return false;
-        const double areaRatio = cv::contourArea(nextCorners) / cv::contourArea(anchorCorners);
+        const auto& footprint = nextMask.empty() ? nextCorners : nextMask;
+        const auto& anchorFootprint = anchorMask.empty() ? anchorCorners : anchorMask;
+        if (!std::all_of(footprint.begin(), footprint.end(), [&](const auto& point) { return contains(size, point); })
+            || !cv::isContourConvex(footprint) || !cv::isContourConvex(nextCorners)) return false;
+        const double initialArea = cv::contourArea(anchorFootprint);
+        const double areaRatio = cv::contourArea(footprint) / initialArea;
         if (areaRatio < 0.06 || areaRatio > 16) return false;
 
         std::vector<cv::Point2f> covered;
@@ -192,12 +207,13 @@ struct MSOpenCVTracker {
         }
         std::vector<cv::Point2f> hull;
         cv::convexHull(covered, hull);
-        if (cv::contourArea(hull) < cv::contourArea(anchorCorners) * 0.025) return false;
+        if (cv::contourArea(hull) < initialArea * 0.025) return false;
 
         transform = nextTransform;
         support = std::move(nextSupport);
         corners = std::move(nextCorners);
-        const cv::Rect2f bounds = boundsOf(corners);
+        activeMask = std::move(nextMask);
+        const cv::Rect2f bounds = boundsOf(maskedArea());
         const auto edge = corners[1] - corners[0];
         const auto normalized = [&](const cv::Point2f& point) {
             return MSOpenCVPoint{static_cast<double>(point.x) / size.width, static_cast<double>(point.y) / size.height};
@@ -229,6 +245,33 @@ MSOpenCVTracker* ms_cv_tracker_create(int32_t mode, double x, double y, double w
     } catch (...) {
         return nullptr;
     }
+}
+
+int32_t ms_cv_tracker_set_mask(MSOpenCVTracker* tracker, const MSOpenCVPoint* points, size_t count) {
+    if (!tracker || !points || count < 3 || count > 32 || !tracker->previous.empty()) return 0;
+    try {
+        std::vector<cv::Point2f> polygon;
+        polygon.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const auto& point = points[i];
+            if (!(point.x >= -0.000001 && point.y >= -0.000001 && point.x <= 1.000001 && point.y <= 1.000001)) return 0;
+            polygon.emplace_back(std::clamp(point.x, 0.0, 1.0), std::clamp(point.y, 0.0, 1.0));
+        }
+        if (!cv::isContourConvex(polygon) || cv::contourArea(polygon) < 0.0000001) return 0;
+        tracker->normalizedSelectionMask = std::move(polygon);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+size_t ms_cv_tracker_copy_mask(const MSOpenCVTracker* tracker, MSOpenCVPoint* points, size_t capacity) {
+    if (!tracker || tracker->previous.empty() || !points || tracker->activeMask.size() > capacity) return 0;
+    for (size_t i = 0; i < tracker->activeMask.size(); ++i) {
+        points[i] = {static_cast<double>(tracker->activeMask[i].x) / tracker->previous.cols,
+                     static_cast<double>(tracker->activeMask[i].y) / tracker->previous.rows};
+    }
+    return tracker->activeMask.size();
 }
 
 void ms_cv_tracker_destroy(MSOpenCVTracker* tracker) {

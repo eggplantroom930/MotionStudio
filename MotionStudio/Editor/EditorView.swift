@@ -30,6 +30,7 @@ struct EditorView: View {
     @State private var editingPhoto = false
     @State private var editingIdentity = false
     @State private var showingProjects = false
+    @State private var showingEditor = false
     @State private var showInspector = true
     @State private var inspectorTab: InspectorTab = .tracking
     @State private var confirmingRec709 = false
@@ -37,35 +38,17 @@ struct EditorView: View {
     @State private var rec709Container: VideoPhotoExport.Container = .mov
 
     var body: some View {
-        GeometryReader { geometry in
-            let wide = geometry.size.width >= 800 && geometry.size.width > geometry.size.height
-            let showsPanel = !fullscreen && showInspector && model.clip != nil
-            VStack(spacing: 10) {
-                header(compact: geometry.size.width < 590)
-                if wide && showsPanel {
-                    HStack(spacing: 10) {
-                        viewer
-                        inspector.frame(width: 302)
-                    }
-                } else {
-                    viewer.frame(minHeight: 112)
-                    if showsPanel {
-                        inspector.frame(height: min(256, geometry.size.height * 0.35))
-                    }
-                }
-                if model.clip != nil { TimelineView(model: model) }
-                HStack(alignment: .firstTextBaseline) {
-                    Text(model.status)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Spacer(minLength: 12)
-                    AppVersionView()
-                }
-                .padding(.horizontal, 4)
+        Group {
+            if showingEditor {
+                workspace
+            } else {
+                StudioHome(
+                    identity: identity, hasOpenProject: model.clip != nil, isOpeningProject: model.isImporting,
+                    openPhotos: { pickingPhotoVideo = true }, openFiles: { importing = true },
+                    openPhotoEditor: { editingPhoto = true }, openProjects: { showingProjects = true },
+                    openSettings: { editingIdentity = true }, resumeEditing: { showingEditor = true }
+                )
             }
-            .padding(geometry.size.width < 650 ? 10 : 16)
         }
         .background(EditorPalette.background.ignoresSafeArea())
         .tint(EditorPalette.accent)
@@ -73,7 +56,7 @@ struct EditorView: View {
             PhotoPlateEditor().preferredColorScheme(.dark)
         }
         .sheet(isPresented: $editingIdentity) { StudioIdentitySettings(identity: identity) }
-        .sheet(isPresented: $showingProjects) { RecentProjectsView(model: model) }
+        .sheet(isPresented: $showingProjects) { RecentProjectsView(model: model, onOpened: { showingEditor = true }) }
         .sheet(item: Binding(get: { model.movieDelivery }, set: { item in
             if item == nil { model.finishMovieDelivery(saved: false) }
         })) { delivery in
@@ -91,11 +74,16 @@ struct EditorView: View {
             if phase != .active { Task { await model.flushProject() } }
         }
         .onChange(of: model.plateCover) { model.refreshPlateCover() }
+        .onChange(of: model.previewZoom) { if model.isPlaying { model.refreshPlaybackComposition() } }
+        .onChange(of: model.stabilizationEdges) { if model.isPlaying { model.refreshPlaybackComposition() } }
+        .onChange(of: model.effectiveLockStrength) { if model.isPlaying { model.refreshPlaybackComposition() } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
                 if let url = urls.first {
-                    Task { await model.importVideo { try await MediaImport.open(url) } }
+                    Task {
+                        if await model.importVideo({ try await MediaImport.open(url) }) { showingEditor = true }
+                    }
                 }
             case .failure(let error):
                 model.showError(error)
@@ -111,12 +99,13 @@ struct EditorView: View {
             guard let item else { return }
             photoSelection = nil
             Task {
-                await model.importVideo {
+                let opened = await model.importVideo {
                     guard let video = try await item.loadTransferable(type: PhotoLibraryVideo.self) else {
                         throw MediaError.photoVideoUnavailable
                     }
                     return try await MediaImport.open(video.source)
                 }
+                if opened { showingEditor = true }
             }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: document?.contentType ?? .json, defaultFilename: exportName) { result in
@@ -144,8 +133,48 @@ struct EditorView: View {
         }
     }
 
+    private var workspace: some View {
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= 800 && geometry.size.width > geometry.size.height
+            let showsPanel = !fullscreen && showInspector && model.clip != nil
+            VStack(spacing: 10) {
+                header(compact: geometry.size.width < 590)
+                if wide && showsPanel {
+                    HStack(spacing: 10) {
+                        viewer
+                        inspector.frame(width: 302)
+                    }
+                } else {
+                    viewer.frame(minHeight: 112)
+                    if showsPanel { inspector.frame(height: min(256, geometry.size.height * 0.35)) }
+                }
+                if model.clip != nil { TimelineView(model: model) }
+                HStack(alignment: .firstTextBaseline) {
+                    Text(model.status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 12)
+                    AppVersionView()
+                }
+                .padding(.horizontal, 4)
+            }
+            .padding(geometry.size.width < 650 ? 10 : 16)
+        }
+    }
+
     private func header(compact: Bool) -> some View {
         HStack(spacing: compact ? 6 : 10) {
+            Button {
+                model.pause()
+                fullscreen = false
+                showingEditor = false
+                Task { await model.flushProject() }
+            } label: {
+                Label("홈으로", systemImage: "house").labelStyle(.iconOnly)
+            }
+            .disabled(model.isBusy)
             Button { editingIdentity = true } label: {
                 HStack(spacing: 10) {
                     StudioBadge(icon: identity.icon, image: identity.customImage, size: 38)
@@ -339,8 +368,12 @@ struct EditorView: View {
 
     private var trackingControls: some View {
         VStack(alignment: .leading, spacing: 14) {
+            Picker("영역 모양", selection: Binding(get: { model.selectionShape }, set: model.setSelectionShape)) {
+                ForEach(SubjectShape.allCases) { Text($0.title).tag($0) }
+            }
+            .disabled(model.isBusy || model.isPlaying)
             Picker("추적 엔진", selection: $model.trackingMode) {
-                ForEach(TrackingMode.available) { mode in Text(mode.title).tag(mode) }
+                ForEach(model.selectionTrackingModes) { mode in Text(mode.title).tag(mode) }
             }
             .disabled(model.isBusy)
 
@@ -406,9 +439,6 @@ struct EditorView: View {
             .disabled(model.isBusy)
             percentageSlider("안정화 줌", value: $model.previewZoom, range: StabilizationViewport.zoomRange)
                 .disabled(model.isBusy)
-            if model.stabilizationEdges == .fill {
-                detail("적용 줌", Double(model.stabilizationViewport.zoom).formatted(.percent.precision(.fractionLength(0))))
-            }
         }
     }
 

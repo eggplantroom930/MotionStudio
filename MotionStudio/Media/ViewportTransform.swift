@@ -4,7 +4,7 @@ enum StabilizationEdges: String, CaseIterable, Codable, Identifiable {
     case fill, black
 
     var id: Self { self }
-    var title: String { self == .fill ? "자동 채우기" : "검은 여백 허용" }
+    var title: String { self == .fill ? "여백 채우기" : "검은 여백" }
 }
 
 struct StabilizationViewport {
@@ -12,23 +12,18 @@ struct StabilizationViewport {
     let zoom: CGFloat
     let edges: StabilizationEdges
 
-    init(zoom: CGFloat, edges: StabilizationEdges, maximumShift: CGFloat = 0) {
+    init(zoom: CGFloat, edges: StabilizationEdges) {
         self.edges = edges
         let minimum = CGFloat(Self.zoomRange.lowerBound)
         let maximum = CGFloat(Self.zoomRange.upperBound)
         let requested = zoom.isFinite ? max(minimum, zoom) : minimum
-        let required = edges == .fill ? 1 / max(1 / maximum, 1 - 2 * maximumShift) : minimum
-        self.zoom = min(maximum, max(requested, required))
+        self.zoom = min(maximum, requested)
     }
 
     var cropMargin: CGFloat { (1 - 1 / zoom) / 2 }
 
     func transform(translation: CGVector) -> ViewportTransform {
-        guard edges == .fill else { return .init(translation: translation, zoom: zoom) }
-        return ViewportTransform(
-            translation: CGVector(dx: max(-cropMargin, min(cropMargin, translation.dx)),
-                                  dy: max(-cropMargin, min(cropMargin, translation.dy))), zoom: zoom
-        )
+        .init(translation: translation, zoom: zoom)
     }
 }
 
@@ -53,6 +48,8 @@ struct ViewportTransform {
     }
 
     func sourcePoint(for visible: CGPoint) -> CGPoint { visible.applying(normalized.inverted()) }
+
+    func visiblePoint(for source: CGPoint) -> CGPoint { source.applying(normalized) }
 
     func coreImageTransform(in extent: CGRect) -> CGAffineTransform {
         makeTransform(dx: extent.midX * (1 - zoom) + translation.dx * zoom * extent.width,

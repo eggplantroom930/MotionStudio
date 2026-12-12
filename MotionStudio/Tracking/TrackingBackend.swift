@@ -35,13 +35,13 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    func makeBackend(region: CGRect, geometry: VideoGeometry) throws -> any FrameTracking {
+    func makeBackend(region: CGRect, geometry: VideoGeometry, encodedOutline: [CGPoint]? = nil) throws -> any FrameTracking {
         switch self {
         case .vision:
             return VisionFrameTracker(region: region)
         case .opticalFlowFast, .opticalFlowAccurate, .opticalFlowPlanar:
             #if MOTIONSTUDIO_OPENCV
-            return try OpenCVFrameTracker(mode: self, region: region, geometry: geometry)
+            return try OpenCVFrameTracker(mode: self, region: region, geometry: geometry, encodedOutline: encodedOutline)
             #else
             throw TrackingBackendError.unavailable
             #endif
@@ -66,6 +66,7 @@ struct FrameObservation {
     let bounds: CGRect?
     let confidence: Float?
     var motion: TrackingMotion?
+    var outline: [PixelPoint]?
 }
 
 protocol FrameTracking: AnyObject {

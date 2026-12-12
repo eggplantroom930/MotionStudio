@@ -39,6 +39,10 @@ typedef struct {
 
 // The seed and returned boxes use normalized coordinates with a top-left origin.
 MSOpenCVTracker *ms_cv_tracker_create(int32_t mode, double x, double y, double width, double height);
+// Convex selection polygon in normalized top-left coordinates. Configure before the first frame.
+int32_t ms_cv_tracker_set_mask(MSOpenCVTracker *tracker, const MSOpenCVPoint *points, size_t count);
+// Copies the polygon from the most recent tracked frame, returning the number written.
+size_t ms_cv_tracker_copy_mask(const MSOpenCVTracker *tracker, MSOpenCVPoint *points, size_t capacity);
 void ms_cv_tracker_destroy(MSOpenCVTracker *tracker);
 // Frame memory is borrowed only for this call. The error fields use proxy pixels.
 // 1 is accepted, 0 is lost and -1 is an invalid argument or backend error.
