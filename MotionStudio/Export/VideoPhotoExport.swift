@@ -80,6 +80,8 @@ enum VideoPhotoExport {
         var speedStrength: Double = 0
         var edges: StabilizationEdges = .black
         var framing = StabilizationFraming()
+        var cameraMotion: CameraStabilization?
+        var cameraStrength: Double = 1
 
         var viewport: StabilizationViewport {
             .init(zoom: zoom, edges: edges)
@@ -103,16 +105,18 @@ enum VideoPhotoExport {
             let index = frames.index(atOrBefore: time)
             let regions = appearance.plates?.masks(at: index) ?? []
             let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover)
-            let offset = appearance.tracking?.frame(at: time, strength: appearance.lockStrength,
+            let lock = appearance.tracking?.frame(at: time, strength: appearance.lockStrength,
                                                     cropMargin: viewport.cropMargin, framing: appearance.framing,
                                                     zoom: viewport.zoom)?.translation ?? .zero
+            let offset = appearance.cameraMotion?.translation(at: time, strength: appearance.cameraStrength,
+                                                              margin: viewport.cropMargin, framing: appearance.framing) ?? lock
             let output = renderViewport(masked, transform: viewport.transform(translation: offset), edges: viewport.edges)
             request.finish(with: output, context: nil)
         }
         composition.renderSize = clip.geometry.displaySize
         composition.sourceTrackIDForFrameTiming = timingTrack ?? clip.track.trackID
         if preview {
-            composition.renderScale = Float(min(1, 2048 / max(composition.renderSize.width, composition.renderSize.height)))
+            composition.renderScale = Float(min(1, 960 / max(composition.renderSize.width, composition.renderSize.height)))
         }
         if let color {
             composition.colorPrimaries = color.primaries
@@ -161,11 +165,21 @@ enum VideoPhotoExport {
         guard transform.translation != .zero || transform.zoom != 1 else { return image }
         let extent = image.extent
         let affine = transform.coreImageTransform(in: extent)
+        let foreground = image.transformed(by: affine)
         if edges == .fill {
-            return image.clampedToExtent().transformed(by: affine).cropped(to: extent)
+            let radius = ViewportTransform.edgeSoftness(for: foreground.extent, in: extent)
+            if radius == 0 { return foreground.cropped(to: extent) }
+            var backdrop = image.clampedToExtent().transformed(by: affine)
+            let tiles = ViewportTransform.reflectedTiles(around: foreground.extent, covering: extent.insetBy(dx: -radius * 3, dy: -radius * 3))
+            for tile in tiles {
+                let reflected = foreground.transformed(by: tile.transform(from: foreground.extent))
+                backdrop = reflected.composited(over: backdrop)
+            }
+            let softened = foreground.composited(over: backdrop).applyingGaussianBlur(sigma: radius)
+            return foreground.composited(over: softened).cropped(to: extent)
         }
         let background = CIImage(color: .black).cropped(to: extent)
-        return image.transformed(by: affine).composited(over: background).cropped(to: extent)
+        return foreground.composited(over: background).cropped(to: extent)
     }
 
     private static func verify(_ url: URL, against clip: VideoClip, color: ColorTags, retiming: SpeedRetiming?) async throws {

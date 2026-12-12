@@ -52,6 +52,7 @@ final class MediaIntegrationTests: XCTestCase {
         edited.edits.shapedSelection = SubjectSelection(shape: .diamond, bounds: edited.edits.selection!.rect)
         edited.edits.selectionShape = .diamond
         let updated = try await store.save(id: record.id, snapshot: edited)
+        _ = try await store.rename(id: record.id, name: "  작업 사본  ")
         edited.frameIndex = 3
         let seeked = try await store.save(id: record.id, snapshot: edited)
         XCTAssertEqual(seeked.revisions, updated.revisions)
@@ -59,6 +60,7 @@ final class MediaIntegrationTests: XCTestCase {
         let reopened = ProjectStore(root: root)
         let projects = try await reopened.recent()
         XCTAssertEqual(projects.first?.id, record.id)
+        XCTAssertEqual(projects.first?.name, "작업 사본")
         let (_, latest, retained) = try await reopened.load(id: record.id)
         XCTAssertEqual(latest, edited)
         XCTAssertEqual(try Data(contentsOf: retained), try Data(contentsOf: source))

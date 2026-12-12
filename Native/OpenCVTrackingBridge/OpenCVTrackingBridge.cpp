@@ -8,6 +8,7 @@
 #include <cmath>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -303,4 +304,43 @@ int32_t ms_cv_tracker_step(MSOpenCVTracker* tracker, const uint8_t* bgra, int32_
 
 const char* ms_cv_version(void) {
     return CV_VERSION;
+}
+
+struct MSCameraMotion {
+    cv::Mat previous;
+    cv::Mat window;
+};
+
+MSCameraMotion* ms_cv_camera_create() {
+    try { return new MSCameraMotion(); }
+    catch (...) { return nullptr; }
+}
+
+void ms_cv_camera_destroy(MSCameraMotion* camera) { delete camera; }
+
+int32_t ms_cv_camera_step(MSCameraMotion* camera, const uint8_t* bgra, int32_t width, int32_t height,
+                          size_t stride, MSOpenCVPoint* motion) {
+    if (!camera || !bgra || !motion || width < 4 || height < 4 || stride < static_cast<size_t>(width) * 4) return -1;
+    *motion = {};
+    try {
+        cv::Mat color(height, width, CV_8UC4, const_cast<uint8_t*>(bgra), stride);
+        cv::Mat gray, current;
+        cv::cvtColor(color, gray, cv::COLOR_BGRA2GRAY);
+        gray.convertTo(current, CV_32F, 1.0 / 255);
+        if (camera->window.size() != current.size()) {
+            cv::createHanningWindow(camera->window, current.size(), CV_32F);
+            camera->previous.release();
+        }
+        current -= cv::mean(current)[0];
+        cv::multiply(current, camera->window, current);
+        auto previous = std::exchange(camera->previous, current);
+        if (previous.empty()) return 0;
+        double response;
+        const auto shift = cv::phaseCorrelate(previous, current, cv::noArray(), &response);
+        if (!(response >= 0.26 && std::abs(shift.x) < width * 0.15 && std::abs(shift.y) < height * 0.15)) return 0;
+        *motion = {shift.x / width, shift.y / height};
+        return 1;
+    } catch (...) {
+        return -1;
+    }
 }

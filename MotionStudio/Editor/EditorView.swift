@@ -19,6 +19,7 @@ struct EditorView: View {
     }
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var model = EditorModel()
     @StateObject private var identity = StudioIdentity()
     @State private var importing = false
@@ -52,6 +53,7 @@ struct EditorView: View {
         }
         .background(EditorPalette.background.ignoresSafeArea())
         .tint(EditorPalette.accent)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showingEditor)
         .fullScreenCover(isPresented: $editingPhoto) {
             PhotoPlateEditor().preferredColorScheme(.dark)
         }
@@ -78,6 +80,10 @@ struct EditorView: View {
         .onChange(of: model.stabilizationEdges) { if model.isPlaying { model.refreshPlaybackComposition() } }
         .onChange(of: model.effectiveLockStrength) { if model.isPlaying { model.refreshPlaybackComposition() } }
         .onChange(of: model.framing) { if model.isPlaying { model.refreshPlaybackComposition() } }
+        .onChange(of: model.isCameraStabilizationEnabled) { if model.isPlaying { model.refreshPlaybackComposition() } }
+        .onChange(of: model.cameraStrength) { if model.isPlaying { model.refreshPlaybackComposition() } }
+        .onChange(of: model.isApproachBalanceEnabled) { model.updatePreviewSpeed() }
+        .onChange(of: model.approachBalanceStrength) { model.updatePreviewSpeed() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
@@ -327,12 +333,15 @@ struct EditorView: View {
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .padding(12)
-            } else if let progress = model.progress {
+            } else if let progress = model.progress ?? model.cameraProgress {
                 HStack {
                     ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
-                        Text("추적 중 · \(progress.processed) / \(progress.total) 프레임")
+                        Text("\(model.cameraProgress == nil ? "추적" : "영상 분석") · \(progress.processed) / \(progress.total) 프레임")
                     }
-                    Button("취소", role: .cancel, action: model.cancelTracking)
+                    Button("취소", role: .cancel) {
+                        if model.cameraProgress != nil { model.cancelCameraAnalysis() }
+                        else { model.cancelTracking() }
+                    }
                 }
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
@@ -377,6 +386,11 @@ struct EditorView: View {
                 ForEach(model.selectionTrackingModes) { mode in Text(mode.title).tag(mode) }
             }
             .disabled(model.isBusy)
+            Button(model.isSuggestingSubject ? "추천 영역을 찾는 중" : "AI 피사체 추천", systemImage: "sparkles") {
+                Task { await model.suggestSubject() }
+            }
+            .buttonStyle(.bordered)
+            .disabled(!model.canSelect)
 
             Button {
                 model.beginTracking()
@@ -410,11 +424,13 @@ struct EditorView: View {
 
     private var adjustmentControls: some View {
         VStack(alignment: .leading, spacing: 14) {
+            cameraControls
+            Divider()
             if model.result?.hasTrackedFrames == true {
                 Toggle("피사체 고정", isOn: $model.isSubjectLockEnabled)
-                    .disabled(model.isBusy)
+                    .disabled(model.isBusy || model.activeCameraMotion != nil)
                 percentageSlider("고정 강도", value: $model.subjectLockStrength, range: 0...1)
-                    .disabled(!model.isSubjectLockEnabled || model.isBusy)
+                    .disabled(!model.isSubjectLockEnabled || model.isBusy || model.activeCameraMotion != nil)
 
                 framingControls
 
@@ -425,9 +441,7 @@ struct EditorView: View {
                 if canBalance {
                     percentageSlider("속도 보정 강도", value: $model.approachBalanceStrength, range: 0...1)
                         .disabled(!model.isApproachBalanceEnabled || model.isBusy)
-                    if model.isPlaying, model.isApproachBalanceEnabled {
-                        detail("재생 속도", "\(model.playbackRate.formatted(.number.precision(.fractionLength(2))))×")
-                    }
+                    detail("미리보기 속도", "\(model.currentPreviewSpeed.formatted(.number.precision(.fractionLength(2))))×")
                 } else {
                     Text("피사체에 가까워지는 구간을 먼저 추적하세요.")
                         .font(.caption)
@@ -442,12 +456,12 @@ struct EditorView: View {
             .disabled(model.isBusy)
             percentageSlider("안정화 줌", value: $model.previewZoom, range: StabilizationViewport.zoomRange)
                 .disabled(model.isBusy)
-            if model.result?.hasTrackedFrames == true {
+            if model.result?.hasTrackedFrames == true || model.cameraMotion != nil {
                 Toggle("줌 여유 활용", isOn: $model.framing.usesCropRoom)
                     .disabled(model.isBusy)
                 if model.framing.usesCropRoom {
                     percentageSlider("줌 여유 활용 강도", value: $model.framing.cropRoomStrength, range: 0...1)
-                        .disabled(model.isBusy || model.previewZoom <= 1 || !model.isSubjectLockEnabled)
+                        .disabled(model.isBusy || model.previewZoom <= 1 || (model.activeCameraMotion == nil && !model.isSubjectLockEnabled))
                     if model.previewZoom <= 1 {
                         Text("안정화 줌을 100%보다 높이면 네 방향의 여유를 사용할 수 있습니다.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -455,6 +469,20 @@ struct EditorView: View {
                 }
             }
         }
+    }
+
+    private var cameraControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if model.cameraMotion != nil {
+                Toggle("일반 영상 안정화", isOn: $model.isCameraStabilizationEnabled)
+                percentageSlider("안정화 강도", value: $model.cameraStrength, range: 0...1)
+                    .disabled(!model.isCameraStabilizationEnabled)
+            } else {
+                Button("일반 영상 안정화 분석", systemImage: "waveform.path") { model.analyzeCameraMotion() }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .disabled(model.isBusy)
     }
 
     private var framingControls: some View {
@@ -496,7 +524,7 @@ struct EditorView: View {
             }
         }
         .font(.subheadline)
-        .disabled(!model.isSubjectLockEnabled || model.isBusy)
+        .disabled(!model.isSubjectLockEnabled || model.isBusy || model.activeCameraMotion != nil)
     }
 
     private var plateControls: some View {

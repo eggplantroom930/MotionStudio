@@ -76,6 +76,20 @@ final class OpenCVTrackingTests: XCTestCase {
         }
     }
 
+    func testCameraStabilizationReducesShakeWithoutStoppingThePan() async throws {
+        let clip = try await openFixture("camera-shake")
+        let motion = try await CameraStabilization.analyze(clip: clip) { _ in }
+        XCTAssertEqual(motion.corrections.count, 60)
+        let restored = (10...49).map { index -> CGPoint in
+            let translation = motion.translation(at: clip.frames.timestamps[index], strength: 1, margin: 0, framing: .init())
+            let sign: CGFloat = index.isMultiple(of: 2) ? 1 : -1
+            return CGPoint(x: CGFloat(index) + 4 * sign + translation.dx * 288, y: 3 * sign + translation.dy * 160)
+        }
+        let error = restored.enumerated().map { offset, point in hypot(point.x - CGFloat(offset + 10), point.y) }
+        XCTAssertLessThan(sqrt(error.map { $0 * $0 }.reduce(0, +) / CGFloat(error.count)), 2.75)
+        XCTAssertEqual(try XCTUnwrap(restored.last).x - XCTUnwrap(restored.first).x, 39, accuracy: 3)
+    }
+
     func testOpenCVTracksTheSelectedDiamondAndExportsItsMovingOutline() async throws {
         let clip = try await openFixture("opencv-motion")
         let diamond = SubjectSelection(shape: .diamond, bounds: seedRegion)

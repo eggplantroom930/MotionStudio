@@ -9,6 +9,8 @@ struct PlayerSurface: UIViewRepresentable {
     let viewport: StabilizationViewport
     let compositesViewport: Bool
     let framing: StabilizationFraming
+    let cameraMotion: CameraStabilization?
+    let cameraStrength: Double
 
     func makeUIView(context: Context) -> PlayerView {
         PlayerView(frame: .zero)
@@ -16,7 +18,8 @@ struct PlayerSurface: UIViewRepresentable {
 
     func updateUIView(_ view: PlayerView, context: Context) {
         view.configure(player: player, tracking: tracking, strength: strength, viewport: viewport,
-                       compositesViewport: compositesViewport, framing: framing)
+                       compositesViewport: compositesViewport, framing: framing, cameraMotion: cameraMotion,
+                       cameraStrength: cameraStrength)
     }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
@@ -32,6 +35,8 @@ struct PlayerSurface: UIViewRepresentable {
         private var viewport = StabilizationViewport(zoom: 1, edges: .black)
         private var compositesViewport = false
         private var framing = StabilizationFraming()
+        private var cameraMotion: CameraStabilization?
+        private var cameraStrength = 1.0
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -51,13 +56,16 @@ struct PlayerSurface: UIViewRepresentable {
         }
 
         func configure(player: AVPlayer, tracking: TrackingPreview?, strength: Double, viewport: StabilizationViewport,
-                       compositesViewport: Bool, framing: StabilizationFraming) {
+                       compositesViewport: Bool, framing: StabilizationFraming, cameraMotion: CameraStabilization?,
+                       cameraStrength: Double) {
             if playerLayer.player !== player { playerLayer.player = player }
             self.tracking = tracking
             self.strength = strength
             self.viewport = viewport
             self.compositesViewport = compositesViewport
             self.framing = framing
+            self.cameraMotion = cameraMotion
+            self.cameraStrength = cameraStrength
             updateDisplayLink()
             if displayLink == nil { updateTracking() }
         }
@@ -85,7 +93,7 @@ struct PlayerSurface: UIViewRepresentable {
         }
 
         private func updateDisplayLink() {
-            guard window != nil, tracking != nil else {
+            guard window != nil, tracking != nil || cameraMotion != nil else {
                 displayLink?.invalidate()
                 displayLink = nil
                 return
@@ -106,7 +114,9 @@ struct PlayerSurface: UIViewRepresentable {
             let time = playerLayer.player?.currentTime() ?? .invalid
             let frame = videoRect.isEmpty ? nil : tracking?.frame(at: time, strength: strength, cropMargin: viewport.cropMargin,
                                                                  framing: framing, zoom: viewport.zoom)
-            let position = viewport.transform(translation: frame?.translation ?? .zero)
+            let translation = cameraMotion?.translation(at: time, strength: cameraStrength, margin: viewport.cropMargin,
+                                                        framing: framing) ?? frame?.translation ?? .zero
+            let position = viewport.transform(translation: translation)
             let transform = compositesViewport ? CGAffineTransform.identity : position.centered(in: videoRect.size)
             if playerLayer.affineTransform() != transform { playerLayer.setAffineTransform(transform) }
 

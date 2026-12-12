@@ -17,6 +17,9 @@ struct ProjectSnapshot: Codable, Equatable {
         var zoom = 1.0
         var edges: StabilizationEdges = .fill
         var framing: StabilizationFraming?
+        var cameraMotion: CameraStabilization?
+        var cameraEnabled: Bool?
+        var cameraStrength: Double?
     }
 
     var frameIndex = 0

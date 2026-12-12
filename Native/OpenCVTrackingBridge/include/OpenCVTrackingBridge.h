@@ -12,6 +12,7 @@ extern "C" {
 #endif
 
 typedef struct MSOpenCVTracker MSOpenCVTracker;
+typedef struct MSCameraMotion MSCameraMotion;
 
 typedef struct {
     double x;
@@ -53,6 +54,14 @@ int32_t ms_cv_tracker_step_pixel_buffer(MSOpenCVTracker *tracker, CVPixelBufferR
                                        MSOpenCVObservation *observation);
 #endif
 const char *ms_cv_version(void);
+MSCameraMotion *ms_cv_camera_create(void);
+void ms_cv_camera_destroy(MSCameraMotion *camera);
+// Writes normalized previous-to-current translation. Zero denotes a fresh or unreliable segment.
+int32_t ms_cv_camera_step(MSCameraMotion *camera, const uint8_t *bgra, int32_t width, int32_t height,
+                          size_t stride, MSOpenCVPoint *motion);
+#if defined(__APPLE__)
+int32_t ms_cv_camera_step_pixel_buffer(MSCameraMotion *camera, CVPixelBufferRef frame, MSOpenCVPoint *motion);
+#endif
 
 #ifdef __cplusplus
 }

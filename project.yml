@@ -72,6 +72,8 @@ targets:
         buildPhase: resources
       - path: MotionStudioTests/Fixtures/xvycc-5994.mp4
         buildPhase: resources
+      - path: MotionStudioTests/Fixtures/camera-shake.mp4
+        buildPhase: resources
     dependencies:
       - target: MotionStudio
     settings:

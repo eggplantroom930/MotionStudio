@@ -21,13 +21,18 @@ struct Viewer: View {
                 ZStack {
                     if model.isPlaying {
                         PlayerSurface(player: model.player, tracking: tracking, strength: strength, viewport: viewport,
-                                      compositesViewport: model.compositesPlaybackViewport, framing: model.framing)
+                                      compositesViewport: model.compositesPlaybackViewport, framing: model.framing,
+                                      cameraMotion: model.activeCameraMotion, cameraStrength: model.cameraStrength)
                     } else if let frame = model.preview {
                         let trackingFrame = model.currentTime.flatMap {
                             tracking?.frame(at: $0, strength: strength, cropMargin: viewport.cropMargin,
                                             framing: model.framing, zoom: viewport.zoom)
                         }
-                        let transform = viewport.transform(translation: trackingFrame?.translation ?? .zero)
+                        let camera = model.currentTime.flatMap {
+                            model.activeCameraMotion?.translation(at: $0, strength: model.cameraStrength,
+                                                                  margin: viewport.cropMargin, framing: model.framing)
+                        }
+                        let transform = viewport.transform(translation: camera ?? trackingFrame?.translation ?? .zero)
                         let selected = dragSelection ?? model.subjectSelection
                         let region = (selected?.bounds ?? trackingFrame?.region).map(transform.visibleRegion)
                         let outline = (selected?.trackingOutline ?? trackingFrame?.outline)?.map(transform.visiblePoint(for:))
@@ -37,7 +42,7 @@ struct Viewer: View {
                             RegionOutline(region: region, outline: outline, size: size, isSelection: selected != nil,
                                           vertexHandles: selected?.shape.editsVertices == true)
                         }
-                        if model.pointPicker != nil || model.framing.placement != .original {
+                        if camera == nil && (model.pointPicker != nil || model.framing.placement != .original) {
                             if let subject = trackingFrame?.subjectPoint {
                                 marker("scope", at: transform.visiblePoint(for: subject), in: size, color: .yellow)
                             }

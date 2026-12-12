@@ -32,6 +32,11 @@ final class EditorModel: ObservableObject {
     @Published var stabilizationEdges: StabilizationEdges = .fill { didSet { scheduleProjectSave() } }
     @Published var framing = StabilizationFraming() { didSet { scheduleProjectSave() } }
     @Published private(set) var pointPicker: PointPicker?
+    @Published private(set) var cameraMotion: CameraStabilization?
+    @Published private(set) var cameraProgress: TrackingProgress?
+    @Published private(set) var isSuggestingSubject = false
+    @Published var isCameraStabilizationEnabled = false { didSet { scheduleProjectSave() } }
+    @Published var cameraStrength = 1.0 { didSet { scheduleProjectSave() } }
     @Published private(set) var playbackRate: Float = 1
     @Published var errorMessage: String?
     @Published private(set) var status = "영상을 열어 시작하세요."
@@ -45,11 +50,12 @@ final class EditorModel: ObservableObject {
     private var plateTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var projectSaveTask: Task<Void, Never>?
+    private var cameraTask: Task<Void, Never>?
     private let projectsStore = ProjectStore.shared
     private var applyingProject = false
 
     var isTracking: Bool { progress != nil }
-    var isBusy: Bool { isTracking || isImporting || plateProgress != nil || isSavingMovie }
+    var isBusy: Bool { isTracking || isImporting || plateProgress != nil || cameraProgress != nil || isSavingMovie || isSuggestingSubject }
     var canSelect: Bool { preview != nil && !isPlaying && !isBusy }
     var currentTime: CMTime? { clip?.frames.timestamps[frameIndex] }
     var selection: CGRect? { subjectSelection?.bounds }
@@ -58,7 +64,9 @@ final class EditorModel: ObservableObject {
     }
 
     var currentSample: TrackSample? { result?.sample(at: frameIndex) }
-    var effectiveLockStrength: Double { isSubjectLockEnabled ? subjectLockStrength : 0 }
+    var activeCameraMotion: CameraStabilization? { isCameraStabilizationEnabled ? cameraMotion : nil }
+    var effectiveLockStrength: Double { isSubjectLockEnabled && activeCameraMotion == nil ? subjectLockStrength : 0 }
+    var currentPreviewSpeed: Float { isPlaying ? playbackRate : (currentTime.map(approachRate(at:)) ?? 1) }
     var stabilizationViewport: StabilizationViewport {
         .init(zoom: CGFloat(previewZoom), edges: stabilizationEdges)
     }
@@ -67,14 +75,15 @@ final class EditorModel: ObservableObject {
     }
     var hasMovieEdits: Bool {
         plateMasks?.hasDetections == true || previewZoom != 1 || effectiveSpeedStrength > 0
-            || (trackingPreview != nil && effectiveLockStrength > 0)
+            || (trackingPreview != nil && effectiveLockStrength > 0) || (activeCameraMotion != nil && cameraStrength > 0)
     }
     var needsRec709ForMovie: Bool {
         guard let metadata = clip?.metadata else { return false }
         return metadata.bitsPerComponent != 8 || metadata.isHDR == true || VideoFormat.isXVYCCTransfer(metadata.transferFunction)
     }
     var compositesPlaybackViewport: Bool {
-        stabilizationEdges == .fill && (previewZoom != 1 || (trackingPreview != nil && effectiveLockStrength > 0))
+        stabilizationEdges == .fill && (previewZoom != 1 || (trackingPreview != nil && effectiveLockStrength > 0)
+                                       || (activeCameraMotion != nil && cameraStrength > 0))
     }
 
     @discardableResult
@@ -179,6 +188,9 @@ final class EditorModel: ObservableObject {
         previewZoom = edits.zoom
         stabilizationEdges = edits.edges
         framing = edits.framing ?? .init()
+        cameraMotion = edits.cameraMotion
+        isCameraStabilizationEnabled = edits.cameraEnabled ?? false
+        cameraStrength = edits.cameraStrength ?? 1
         pointPicker = nil
         refreshPlateCover()
     }
@@ -189,7 +201,8 @@ final class EditorModel: ObservableObject {
             correctingFrame: correctingFrame, tracking: result,
             masks: plateMasks, cover: plateCover, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
             lockStrength: subjectLockStrength, speedEnabled: isApproachBalanceEnabled, speedStrength: approachBalanceStrength,
-            zoom: previewZoom, edges: stabilizationEdges, framing: framing
+            zoom: previewZoom, edges: stabilizationEdges, framing: framing, cameraMotion: cameraMotion,
+            cameraEnabled: isCameraStabilizationEnabled, cameraStrength: cameraStrength
         ))
     }
 
@@ -245,6 +258,24 @@ final class EditorModel: ObservableObject {
         subjectSelection = region
         status = "선택한 프레임에서 정방향 추적을 시작할 수 있습니다."
         scheduleProjectSave()
+    }
+
+    func suggestSubject() async {
+        guard canSelect, let preview else { return }
+        isSuggestingSubject = true
+        defer { isSuggestingSubject = false }
+        do {
+            if let box = try await SubjectSuggestion.suggest(in: preview) {
+                subjectSelection = SubjectSelection(shape: selectionShape, bounds: box)
+                pointPicker = nil
+                status = "추천 영역을 배치했습니다. 확인한 뒤 추적을 시작하세요."
+                scheduleProjectSave()
+            } else {
+                status = "추천할 피사체를 찾지 못했습니다. 미리보기에서 영역을 지정하세요."
+            }
+        } catch is CancellationError {
+            return
+        } catch { showError(error) }
     }
 
     func beginPointPick(_ picker: PointPicker) {
@@ -411,6 +442,35 @@ final class EditorModel: ObservableObject {
         return trackingPreview?.playbackRate(at: time, strength: effectiveSpeedStrength) ?? 1
     }
 
+    func updatePreviewSpeed() {
+        guard isPlaying else { return }
+        let next = approachRate(at: player.currentTime())
+        player.defaultRate = next
+        if player.timeControlStatus == .playing { player.rate = next }
+        playbackRate = next
+    }
+
+    func analyzeCameraMotion() {
+        guard let clip, !isBusy else { return }
+        pause()
+        cameraProgress = TrackingProgress(processed: 0, total: clip.frames.timestamps.count)
+        cameraTask = Task {
+            defer { cameraProgress = nil; cameraTask = nil }
+            do {
+                let result = try await CameraStabilization.analyze(clip: clip) { self.cameraProgress = $0 }
+                try Task.checkCancellation()
+                cameraMotion = result
+                isCameraStabilizationEnabled = true
+                pointPicker = nil
+                status = "일반 영상 안정화를 적용했습니다."
+            } catch is CancellationError {
+                status = "움직임 분석을 취소했습니다."
+            } catch { showError(error) }
+        }
+    }
+
+    func cancelCameraAnalysis() { cameraTask?.cancel() }
+
     func playbackEnded(_ notification: Notification) {
         guard isPlaying, let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
         seek(to: (clip?.frames.timestamps.count ?? 1) - 1)
@@ -566,7 +626,8 @@ final class EditorModel: ObservableObject {
         if compositesPlaybackViewport {
             item.videoComposition = VideoPhotoExport.composition(clip: clip, appearance: .init(
                 plates: plateMasks, cover: plateCover, tracking: trackingPreview,
-                lockStrength: effectiveLockStrength, zoom: previewZoom, edges: stabilizationEdges, framing: framing
+                lockStrength: effectiveLockStrength, zoom: previewZoom, edges: stabilizationEdges, framing: framing,
+                cameraMotion: activeCameraMotion, cameraStrength: cameraStrength
             ), preview: true)
         } else if let masks = plateMasks, masks.hasDetections {
             item.videoComposition = VideoPhotoExport.composition(clip: clip,
@@ -591,7 +652,7 @@ final class EditorModel: ObservableObject {
         let appearance = VideoPhotoExport.Appearance(
             plates: plateMasks, cover: plateCover, tracking: trackingPreview,
             lockStrength: effectiveLockStrength, zoom: previewZoom, speedStrength: effectiveSpeedStrength,
-            edges: stabilizationEdges, framing: framing
+            edges: stabilizationEdges, framing: framing, cameraMotion: activeCameraMotion, cameraStrength: cameraStrength
         )
         saveTask = Task {
             defer {

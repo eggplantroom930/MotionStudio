@@ -29,6 +29,17 @@ struct StabilizationViewport {
 
 /// Maps normalized, oriented video coordinates to the clipped preview.
 struct ViewportTransform {
+    struct ReflectedTile {
+        let extent: CGRect
+        let xSign: CGFloat
+        let ySign: CGFloat
+
+        func transform(from original: CGRect) -> CGAffineTransform {
+            CGAffineTransform(a: xSign, b: 0, c: 0, d: ySign,
+                              tx: extent.midX - xSign * original.midX, ty: extent.midY - ySign * original.midY)
+        }
+    }
+
     let translation: CGVector
     let zoom: CGFloat
 
@@ -58,6 +69,25 @@ struct ViewportTransform {
 
     func centered(in size: CGSize) -> CGAffineTransform {
         makeTransform(dx: translation.dx * zoom * size.width, dy: translation.dy * zoom * size.height)
+    }
+
+    static func reflectedTiles(around frame: CGRect, covering output: CGRect) -> [ReflectedTile] {
+        var tiles: [ReflectedTile] = []
+        for y in -1...1 {
+            for x in -1...1 where x != 0 || y != 0 {
+                let tile = frame.offsetBy(dx: CGFloat(x) * frame.width, dy: CGFloat(y) * frame.height)
+                if tile.intersects(output) {
+                    tiles.append(ReflectedTile(extent: tile, xSign: x == 0 ? 1 : -1, ySign: y == 0 ? 1 : -1))
+                }
+            }
+        }
+        return tiles
+    }
+
+    static func edgeSoftness(for frame: CGRect, in output: CGRect) -> CGFloat {
+        let gap = max(0, frame.minX - output.minX, output.maxX - frame.maxX,
+                      frame.minY - output.minY, output.maxY - frame.maxY)
+        return min(22, gap * 0.045)
     }
 
     private func makeTransform(dx: CGFloat, dy: CGFloat) -> CGAffineTransform {
