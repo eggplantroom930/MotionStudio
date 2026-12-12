@@ -20,6 +20,10 @@ typedef struct {
 } MSOpenCVPoint;
 
 typedef struct {
+    double x, y, width, height;
+} MSOpenCVRect;
+
+typedef struct {
     double x;
     double y;
     double width;
@@ -59,8 +63,13 @@ void ms_cv_camera_destroy(MSCameraMotion *camera);
 // Writes normalized previous-to-current translation. Zero denotes a fresh or unreliable segment.
 int32_t ms_cv_camera_step(MSCameraMotion *camera, const uint8_t *bgra, int32_t width, int32_t height,
                           size_t stride, MSOpenCVPoint *motion);
+// Uses verified background features while excluding the normalized subject bounds.
+int32_t ms_cv_camera_step_background(MSCameraMotion *camera, const uint8_t *bgra, int32_t width, int32_t height,
+                                     size_t stride, MSOpenCVRect excluded, MSOpenCVPoint *motion);
 #if defined(__APPLE__)
 int32_t ms_cv_camera_step_pixel_buffer(MSCameraMotion *camera, CVPixelBufferRef frame, MSOpenCVPoint *motion);
+int32_t ms_cv_camera_step_background_pixel_buffer(MSCameraMotion *camera, CVPixelBufferRef frame,
+                                                  MSOpenCVRect excluded, MSOpenCVPoint *motion);
 #endif
 
 #ifdef __cplusplus

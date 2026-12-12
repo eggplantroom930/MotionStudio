@@ -82,6 +82,8 @@ enum VideoPhotoExport {
         var framing = StabilizationFraming()
         var cameraMotion: CameraStabilization?
         var cameraStrength: Double = 1
+        var cinematicPlan: CinematicPlan?
+        var cinematicZoomLimit: CGFloat = CinematicPlan.defaultLimit
 
         var viewport: StabilizationViewport {
             .init(zoom: zoom, edges: edges)
@@ -105,6 +107,12 @@ enum VideoPhotoExport {
             let index = frames.index(atOrBefore: time)
             let regions = appearance.plates?.masks(at: index) ?? []
             let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover)
+            if let plan = appearance.cinematicPlan {
+                let transform = plan.transform(at: time, zoomLimit: appearance.cinematicZoomLimit)
+                let result = renderSourceViewport(masked, transform: transform)
+                request.finish(with: result, context: nil)
+                return
+            }
             let lock = appearance.tracking?.frame(at: time, strength: appearance.lockStrength,
                                                     cropMargin: viewport.cropMargin, framing: appearance.framing,
                                                     zoom: viewport.zoom)?.translation ?? .zero
@@ -124,6 +132,12 @@ enum VideoPhotoExport {
             composition.colorYCbCrMatrix = color.matrix
         }
         return composition
+    }
+
+    static func renderSourceViewport(_ image: CIImage, transform: ViewportTransform) -> CIImage {
+        guard transform.translation != .zero || transform.zoom != 1 else { return image }
+        let extent = image.extent
+        return image.transformed(by: transform.coreImageTransform(in: extent)).cropped(to: extent)
     }
 
     static func render(
@@ -203,7 +217,7 @@ enum VideoPhotoExport {
             var intersectsAudio = false
             for audio in try await clip.asset.loadTracks(withMediaType: .audio) {
                 let range = try await audio.load(.timeRange)
-                if CMTimeRangeGetIntersection(kept, range).duration > .zero {
+                if CMTimeRangeGetIntersection(kept, otherRange: range).duration > .zero {
                     intersectsAudio = true
                     break
                 }

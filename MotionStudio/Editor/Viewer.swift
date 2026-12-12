@@ -15,14 +15,15 @@ struct Viewer: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let clip = model.clip {
                 let size = fittedSize(clip.geometry.displaySize, in: geometry.size)
-                let tracking = model.trackingPreview
+                let tracking = model.playbackSubject
                 let strength = model.effectiveLockStrength
                 let viewport = model.stabilizationViewport
                 ZStack {
                     if model.isPlaying {
                         PlayerSurface(player: model.player, tracking: tracking, strength: strength, viewport: viewport,
                                       compositesViewport: model.compositesPlaybackViewport, framing: model.framing,
-                                      cameraMotion: model.activeCameraMotion, cameraStrength: model.cameraStrength)
+                                      cameraMotion: model.activeCameraMotion, cameraStrength: model.cameraStrength,
+                                      cinematicPlan: model.activeCinematicPlan, cinematicZoomLimit: model.cinematicZoomLimit)
                     } else if let frame = model.preview {
                         let trackingFrame = model.currentTime.flatMap {
                             tracking?.frame(at: $0, strength: strength, cropMargin: viewport.cropMargin,
@@ -32,7 +33,10 @@ struct Viewer: View {
                             model.activeCameraMotion?.translation(at: $0, strength: model.cameraStrength,
                                                                   margin: viewport.cropMargin, framing: model.framing)
                         }
-                        let transform = viewport.transform(translation: camera ?? trackingFrame?.translation ?? .zero)
+                        let cinematic = model.currentTime.flatMap {
+                            model.activeCinematicPlan?.transform(at: $0, zoomLimit: model.cinematicZoomLimit)
+                        }
+                        let transform = cinematic ?? viewport.transform(translation: camera ?? trackingFrame?.translation ?? .zero)
                         let selected = dragSelection ?? model.subjectSelection
                         let region = (selected?.bounds ?? trackingFrame?.region).map(transform.visibleRegion)
                         let outline = (selected?.trackingOutline ?? trackingFrame?.outline)?.map(transform.visiblePoint(for:))
@@ -42,7 +46,7 @@ struct Viewer: View {
                             RegionOutline(region: region, outline: outline, size: size, isSelection: selected != nil,
                                           vertexHandles: selected?.shape.editsVertices == true)
                         }
-                        if camera == nil && (model.pointPicker != nil || model.framing.placement != .original) {
+                        if cinematic == nil && camera == nil && (model.pointPicker != nil || model.framing.placement != .original) {
                             if let subject = trackingFrame?.subjectPoint {
                                 marker("scope", at: transform.visiblePoint(for: subject), in: size, color: .yellow)
                             }

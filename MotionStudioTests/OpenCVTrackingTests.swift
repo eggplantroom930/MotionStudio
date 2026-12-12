@@ -90,6 +90,20 @@ final class OpenCVTrackingTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(restored.last).x - XCTUnwrap(restored.first).x, 39, accuracy: 3)
     }
 
+    func testCinematicUsesTheSceneWhenNoSubjectIsSelected() async throws {
+        let clip = try await openFixture("camera-shake")
+        let (edit, tracking) = try await CinematicEdit.analyze(clip: clip, startFrame: 0, selection: nil, preview: nil, framing: .init()) { _, _ in }
+        XCTAssertNil(tracking)
+        XCTAssertEqual(edit.plan.keyframes.count, clip.frames.timestamps.count)
+        let restored = (10...49).map { index -> CGPoint in
+            let transform = edit.plan.transform(at: clip.frames.timestamps[index], zoomLimit: 1.2)
+            let sign: CGFloat = index.isMultiple(of: 2) ? 1 : -1
+            return CGPoint(x: 4 * sign + transform.translation.dx * 288, y: 3 * sign + transform.translation.dy * 160)
+        }
+        let meanSquare = restored.map { $0.x * $0.x + $0.y * $0.y }.reduce(0, +) / CGFloat(restored.count)
+        XCTAssertLessThan(sqrt(meanSquare), 2.8)
+    }
+
     func testOpenCVTracksTheSelectedDiamondAndExportsItsMovingOutline() async throws {
         let clip = try await openFixture("opencv-motion")
         let diamond = SubjectSelection(shape: .diamond, bounds: seedRegion)

@@ -1,9 +1,32 @@
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import XCTest
 @testable import MotionStudio
 
 final class PreviewControlTests: XCTestCase {
+    func testCinematicViewportKeepsAllFourEdgesInsideTheSourceThroughTheClip() throws {
+        let plan = try CinematicPlan(requests: [
+            .init(time: MediaTimestamp(CMTime(value: 0, timescale: 30)), translation: .zero),
+            .init(time: MediaTimestamp(CMTime(value: 15, timescale: 30)), translation: CGPoint(x: 0.19, y: -0.16)),
+            .init(time: MediaTimestamp(CMTime(value: 28, timescale: 30)), translation: CGPoint(x: -0.31, y: 0.21)),
+            .init(time: MediaTimestamp(CMTime(value: 100, timescale: 30)), translation: .zero),
+        ], displaySize: CGSize(width: 1920, height: 1080))
+        for tick in 0...200 {
+            let frame = plan.transform(at: CMTime(value: Int64(tick), timescale: 60), zoomLimit: 1.18)
+            XCTAssertLessThanOrEqual(frame.zoom, 1.180001)
+            XCTAssertTrue(frame.visibleRegion(for: ViewportTransform.bounds).contains(ViewportTransform.bounds))
+        }
+        let start = CMTime(value: 0, timescale: 30)
+        let mild = try CinematicPlan(requests: [.init(time: MediaTimestamp(start), translation: CGPoint(x: 0.018, y: 0.005))],
+                                    displaySize: CGSize(width: 1920, height: 1080))
+        let fitted = mild.transform(at: start, zoomLimit: 1.4)
+        XCTAssertEqual(fitted.translation.dx, 0.018, accuracy: 0.000001)
+        XCTAssertLessThan(fitted.zoom, 1.045)
+        XCTAssertEqual(plan.transform(at: CMTime(value: 100, timescale: 30), zoomLimit: 1.18).zoom, 1)
+        XCTAssertEqual(plan.transform(at: CMTime(value: 28, timescale: 30), zoomLimit: 1).translation, .zero)
+    }
+
     func testEdgeFillChangesOnlyUncoveredPixelsAndKeepsManualZoom() {
         let extent = CGRect(x: 0, y: 0, width: 16, height: 16)
         let red = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: extent)

@@ -28,3 +28,10 @@ int32_t ms_cv_camera_step_pixel_buffer(MSCameraMotion* camera, CVPixelBufferRef 
         return ms_cv_camera_step(camera, bytes, width, height, stride, motion);
     });
 }
+
+int32_t ms_cv_camera_step_background_pixel_buffer(MSCameraMotion* camera, CVPixelBufferRef frame,
+                                                  MSOpenCVRect excluded, MSOpenCVPoint* motion) {
+    return observePixelBuffer(frame, [&](const uint8_t* bytes, int32_t width, int32_t height, size_t stride) {
+        return ms_cv_camera_step_background(camera, bytes, width, height, stride, excluded, motion);
+    });
+}

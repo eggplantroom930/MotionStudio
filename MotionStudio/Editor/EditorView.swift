@@ -14,7 +14,7 @@ enum EditorPalette {
 @MainActor
 struct EditorView: View {
     private enum InspectorTab: String, CaseIterable, Identifiable {
-        case tracking = "추적", adjustment = "보정", privacy = "가림", info = "정보"
+        case tracking = "추적", adjustment = "보정", cinematic = "시네마틱", privacy = "가림", info = "정보"
         var id: Self { self }
     }
 
@@ -315,13 +315,14 @@ struct EditorView: View {
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .padding(12)
-            } else if let progress = model.progress ?? model.cameraProgress {
+            } else if let progress = model.cinematicProgress ?? model.progress ?? model.cameraProgress {
                 HStack {
                     ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
-                        Text("\(model.cameraProgress == nil ? "추적" : "영상 분석") · \(progress.processed) / \(progress.total) 프레임")
+                        Text("\(model.cinematicStage?.rawValue ?? (model.cameraProgress == nil ? "추적" : "영상 분석")) · \(progress.processed) / \(progress.total) 프레임")
                     }
                     Button("취소", role: .cancel) {
-                        if model.cameraProgress != nil { model.cancelCameraAnalysis() }
+                        if model.cinematicProgress != nil { model.cancelCinematic() }
+                        else if model.cameraProgress != nil { model.cancelCameraAnalysis() }
                         else { model.cancelTracking() }
                     }
                 }
@@ -345,6 +346,7 @@ struct EditorView: View {
                     switch inspectorTab {
                     case .tracking: trackingControls
                     case .adjustment: adjustmentControls
+                    case .cinematic: cinematicControls
                     case .privacy: plateControls
                     case .info: inspectorPanel
                     }
@@ -449,6 +451,32 @@ struct EditorView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
+            }
+        }
+        .disabled(model.activeCinematicPlan != nil)
+    }
+
+    private var cinematicControls: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Button(model.cinematic == nil ? "시네마틱 분석" : "다시 분석", systemImage: "sparkles.tv", action: model.analyzeCinematic)
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isBusy || model.clip == nil)
+            if let edit = model.cinematic {
+                Toggle("시네마틱 적용", isOn: $model.isCinematicEnabled)
+                    .disabled(model.isBusy)
+                percentageSlider("최대 확대", value: $model.cinematicZoomLimit, range: CinematicPlan.zoomLimits)
+                    .disabled(model.isBusy || !model.isCinematicEnabled)
+                if let time = model.currentTime, model.isCinematicEnabled {
+                    let actual = edit.plan.transform(at: time, zoomLimit: model.cinematicZoomLimit).zoom
+                    detail("현재 확대", Double(actual).formatted(.percent.precision(.fractionLength(0))))
+                }
+                if edit.subject != nil {
+                    Toggle("접근 속도 보정", isOn: $model.cinematicSpeedEnabled)
+                        .disabled(model.isBusy || !model.isCinematicEnabled || model.playbackSubject?.canBalanceApproach != true)
+                }
+            } else {
+                Text("선택한 피사체와 배경 움직임을 분석합니다. 화면은 실제 영상으로 채웁니다.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }

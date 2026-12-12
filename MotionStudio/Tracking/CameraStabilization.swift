@@ -77,13 +77,14 @@ struct CameraStabilization: Codable, Equatable {
         return Self(corrections: smoothed)
     }
 
-    static func analyze(clip: VideoClip, progress: @MainActor (TrackingProgress) -> Void) async throws -> Self {
+    static func analyze(clip: VideoClip, useBackgroundFeatures: Bool = false, excluding subject: TrackingResult? = nil,
+                        progress: @MainActor (TrackingProgress) -> Void) async throws -> Self {
         #if MOTIONSTUDIO_OPENCV
         guard let observer = ms_cv_camera_create() else { throw TrackingBackendError.processingFailed }
         defer { ms_cv_camera_destroy(observer) }
         let timestamps = clip.frames.timestamps
         let decoder = try VideoDecoder(asset: clip.asset, track: clip.track, start: timestamps[0])
-        let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize, longestEdge: 512)
+        let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize, longestEdge: useBackgroundFeatures ? 768 : 512)
         let raster = clip.geometry.encodedSize
         let origin = clip.geometry.displayPoint(fromSourcePixels: PixelPoint(x: 0, y: 0))
         var path: [Sample] = []
@@ -97,7 +98,15 @@ struct CameraStabilization: Codable, Equatable {
                 guard let current, current.pts == time else { throw MediaError.frameUnavailable }
                 let pixels = try proxy.makeFrame(from: current.pixels)
                 var measured = MSOpenCVPoint()
-                let status = ms_cv_camera_step_pixel_buffer(observer, pixels, &measured)
+                let status: Int32
+                if useBackgroundFeatures {
+                    let box = subject?.sample(at: index)?.bounds?.rect ?? .zero
+                    let excluded = MSOpenCVRect(x: box.minX / raster.width, y: box.minY / raster.height,
+                                                width: box.width / raster.width, height: box.height / raster.height)
+                    status = ms_cv_camera_step_background_pixel_buffer(observer, pixels, excluded, &measured)
+                } else {
+                    status = ms_cv_camera_step_pixel_buffer(observer, pixels, &measured)
+                }
                 guard status >= 0 else { throw TrackingBackendError.processingFailed }
                 guard status == 1 else { return nil }
                 let point = clip.geometry.displayPoint(fromSourcePixels: PixelPoint(x: measured.x * raster.width, y: measured.y * raster.height))

@@ -309,6 +309,8 @@ const char* ms_cv_version(void) {
 struct MSCameraMotion {
     cv::Mat previous;
     cv::Mat window;
+    cv::Mat previousBackground;
+    cv::Rect recentExclusion;
 };
 
 MSCameraMotion* ms_cv_camera_create() {
@@ -339,6 +341,88 @@ int32_t ms_cv_camera_step(MSCameraMotion* camera, const uint8_t* bgra, int32_t w
         const auto shift = cv::phaseCorrelate(previous, current, cv::noArray(), &response);
         if (!(response >= 0.26 && std::abs(shift.x) < width * 0.15 && std::abs(shift.y) < height * 0.15)) return 0;
         *motion = {shift.x / width, shift.y / height};
+        return 1;
+    } catch (...) {
+        return -1;
+    }
+}
+
+namespace {
+cv::Rect pixelExclusion(MSOpenCVRect excluded, cv::Size size) {
+    if (!(excluded.width > 0 && excluded.height > 0)) return {};
+    const double dx = excluded.width * 0.12, dy = excluded.height * 0.12;
+    const int x = cvFloor(std::clamp(excluded.x - dx, 0.0, 1.0) * size.width);
+    const int y = cvFloor(std::clamp(excluded.y - dy, 0.0, 1.0) * size.height);
+    const int right = cvCeil(std::clamp(excluded.x + excluded.width + dx, 0.0, 1.0) * size.width);
+    const int bottom = cvCeil(std::clamp(excluded.y + excluded.height + dy, 0.0, 1.0) * size.height);
+    return {x, y, right - x, bottom - y};
+}
+
+float median(std::vector<float>& values) {
+    auto middle = values.begin() + values.size() / 2;
+    std::nth_element(values.begin(), middle, values.end());
+    return *middle;
+}
+}
+
+int32_t ms_cv_camera_step_background(MSCameraMotion* camera, const uint8_t* bgra, int32_t width, int32_t height,
+                                     size_t stride, MSOpenCVRect excluded, MSOpenCVPoint* motion) {
+    if (!camera || !bgra || !motion || width < 4 || height < 4 || stride < static_cast<size_t>(width) * 4) return -1;
+    *motion = {};
+    try {
+        cv::Mat gray;
+        cv::cvtColor(cv::Mat(height, width, CV_8UC4, const_cast<uint8_t*>(bgra), stride), gray, cv::COLOR_BGRA2GRAY);
+        const auto currentExclusion = pixelExclusion(excluded, gray.size());
+        const auto previousExclusion = std::exchange(camera->recentExclusion, currentExclusion);
+        const auto previous = std::exchange(camera->previousBackground, gray);
+        if (previous.empty() || previous.size() != gray.size()) return 0;
+        cv::Mat mask(gray.size(), CV_8U, cv::Scalar(255));
+        if (!previousExclusion.empty()) mask(previousExclusion).setTo(0);
+
+        std::vector<cv::Point2f> start, next, matched, back;
+        cv::goodFeaturesToTrack(previous, start, 240, 0.008, 8, mask);
+        if (start.size() < 10) return 0;
+        std::vector<uint8_t> status, reverseStatus;
+        std::vector<float> error;
+        cv::calcOpticalFlowPyrLK(previous, gray, start, next, status, error);
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < next.size(); ++i) {
+            if (!status[i] || error[i] > 24 || !contains(gray.size(), next[i])) continue;
+            if (currentExclusion.contains(cv::Point(next[i]))) continue;
+            indices.push_back(i);
+            matched.push_back(next[i]);
+        }
+        if (matched.size() < 10) return 0;
+        cv::calcOpticalFlowPyrLK(gray, previous, matched, back, reverseStatus, error);
+
+        std::vector<cv::Point2f> offsets, anchors;
+        std::vector<float> xs, ys;
+        for (size_t i = 0; i < matched.size(); ++i) {
+            const auto point = start[indices[i]];
+            if (!reverseStatus[i] || cv::norm(back[i] - point) > 0.9) continue;
+            const auto delta = matched[i] - point;
+            xs.push_back(delta.x);
+            ys.push_back(delta.y);
+            offsets.push_back(delta);
+            anchors.push_back(point);
+        }
+        if (anchors.size() < 10) return 0;
+        const cv::Point2f robust(median(xs), median(ys));
+        cv::Point2d sum;
+        size_t inliers = 0;
+        unsigned quadrants = 0;
+        for (size_t i = 0; i < offsets.size(); ++i) {
+            if (cv::norm(offsets[i] - robust) > 1.8) continue;
+            sum.x += offsets[i].x;
+            sum.y += offsets[i].y;
+            ++inliers;
+            const unsigned quadrant = (anchors[i].x >= width / 2) + 2 * (anchors[i].y >= height / 2);
+            quadrants |= 1u << quadrant;
+        }
+        if (inliers < 10 || inliers * 2 < offsets.size() || !(quadrants & (quadrants - 1))) return 0;
+        const double dx = sum.x / inliers / width, dy = sum.y / inliers / height;
+        if (std::abs(dx) >= 0.15 || std::abs(dy) >= 0.15) return 0;
+        *motion = {dx, dy};
         return 1;
     } catch (...) {
         return -1;

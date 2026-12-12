@@ -13,12 +13,13 @@ struct EditorPlaybackEvents: ViewModifier {
         let framing: StabilizationFraming
         let cameraEnabled: Bool
         let cameraStrength: Double
+        let cinematicEnabled: Bool
     }
 
     func body(content: Content) -> some View {
         let look = Look(zoom: model.previewZoom, edges: model.stabilizationEdges, lock: model.effectiveLockStrength,
                         framing: model.framing, cameraEnabled: model.isCameraStabilizationEnabled,
-                        cameraStrength: model.cameraStrength)
+                        cameraStrength: model.cameraStrength, cinematicEnabled: model.isCinematicEnabled)
         content
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { Task { await model.flushProject() } }
