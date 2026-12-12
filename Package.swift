@@ -8,19 +8,24 @@ var targets: [Target] = []
 var bridgeDependencies: [Target.Dependency] = []
 var swiftSettings: [SwiftSetting] = []
 if let prefix = openCVPrefix {
+    let thirdPartyDirectory = "\(prefix)/lib/opencv4/3rdparty"
+    var nativeLinkerSettings: [LinkerSetting] = [
+        .unsafeFlags(["-L", "\(prefix)/lib"]),
+        .linkedLibrary("opencv_video"), .linkedLibrary("opencv_calib3d"),
+        .linkedLibrary("opencv_features2d"), .linkedLibrary("opencv_flann"),
+        .linkedLibrary("opencv_imgproc"), .linkedLibrary("opencv_core"),
+        .linkedLibrary("c++"), .linkedLibrary("z"), .linkedFramework("CoreVideo")
+    ]
+    // OpenCV's macOS ARM64 build supplies its selected HAL as a separate archive.
+    if FileManager.default.fileExists(atPath: "\(thirdPartyDirectory)/libtegra_hal.a") {
+        nativeLinkerSettings += [.unsafeFlags(["-L", thirdPartyDirectory]), .linkedLibrary("tegra_hal")]
+    }
     targets.append(.target(
         name: "OpenCVTrackingBridge",
         path: "Native/OpenCVTrackingBridge",
         publicHeadersPath: "include",
         cxxSettings: [.unsafeFlags(["-I", "\(prefix)/include/opencv4"])],
-        linkerSettings: [
-            .unsafeFlags(["-L", "\(prefix)/lib"]),
-            .linkedLibrary("opencv_video"), .linkedLibrary("opencv_calib3d"),
-            .linkedLibrary("opencv_features2d"), .linkedLibrary("opencv_flann"),
-            .linkedLibrary("opencv_imgproc"), .linkedLibrary("opencv_core"),
-            .linkedLibrary("c++"), .linkedLibrary("z"),
-            .linkedFramework("CoreVideo")
-        ]
+        linkerSettings: nativeLinkerSettings
     ))
     bridgeDependencies.append("OpenCVTrackingBridge")
     swiftSettings.append(.define("MOTIONSTUDIO_OPENCV"))
