@@ -106,6 +106,19 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertTrue(edited.metadata.hasAudio)
         XCTAssertEqual(edited.frames.timestamps.count, clip.frames.timestamps.count)
         XCTAssertNotEqual(edited.frames.timestamps, clip.frames.timestamps)
+
+        let trimmedOutput = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: trimmedOutput) }
+        var cinematic = appearance
+        cinematic.cinematicPlan = try CinematicPlan(requests: clip.frames.timestamps.map { time in
+            .init(time: MediaTimestamp(time), translation: CGPoint(x: 0.025 * sin(time.seconds * 3), y: 0.018))
+        }, displaySize: clip.geometry.displaySize)
+        let trim = ClipTrim(first: 12, last: 74)
+        try await VideoPhotoExport.render(clip: clip, appearance: cinematic, colorPolicy: .rec709, trim: trim, to: trimmedOutput)
+        let trimmed = try await MediaImport.open(trimmedOutput)
+        XCTAssertTrue(trimmed.metadata.hasAudio)
+        XCTAssertEqual(trimmed.geometry.displaySize, clip.geometry.displaySize)
+        XCTAssertEqual(trimmed.frames.timestamps.count, 63)
     }
 
     func testSDRHDAndUHDExportsKeepRasterAndCFRPresentationTimes() async throws {

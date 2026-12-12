@@ -89,10 +89,10 @@ struct TimelineView: View {
     private var trimControls: some View {
         let range = model.keptFrames
         return HStack(spacing: 8) {
-            Button("현재 프레임부터", systemImage: "bracket.opening") { model.trimAtPlayhead(start: true) }
+            Button("현재 프레임부터", systemImage: "arrow.right.to.line") { model.trimAtPlayhead(start: true) }
                 .keyboardShortcut("i", modifiers: [])
                 .disabled(model.frameIndex > range.upperBound)
-            Button("현재 프레임까지", systemImage: "bracket.closing") { model.trimAtPlayhead(start: false) }
+            Button("현재 프레임까지", systemImage: "arrow.left.to.line") { model.trimAtPlayhead(start: false) }
                 .keyboardShortcut("o", modifiers: [])
                 .disabled(model.frameIndex < range.lowerBound)
             Spacer(minLength: 4)
@@ -100,7 +100,7 @@ struct TimelineView: View {
                 Text("\(duration.seconds.formatted(.number.precision(.fractionLength(2))))초")
                     .foregroundStyle(.secondary).monospacedDigit()
             }
-            Button("초기화", systemImage: "arrow.counterclockwise") { model.clearTrim() }
+            Button("자르기 초기화", systemImage: "arrow.counterclockwise") { model.clearTrim() }
                 .labelStyle(.iconOnly).disabled(model.trim == nil)
         }
         .font(.caption)

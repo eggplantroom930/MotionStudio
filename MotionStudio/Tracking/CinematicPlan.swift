@@ -23,18 +23,21 @@ struct CinematicPlan: Codable, Equatable {
             return Keyframe(time: frame.time, translation: frame.translation, envelope: required)
         }
         // Lead into a large correction and release the crop more slowly afterward.
+        // Shifts beyond the largest allowed crop still affect their own frame, but
+        // must not hold neighbouring frames at maximum zoom for longer.
+        let cropLimit = (1 - 1 / Self.zoomLimits.upperBound) / 2
         var previous: CGFloat = 0
         for index in frames.indices {
             if index.isMultiple(of: 128) { try Task.checkCancellation() }
             let elapsed = index == 0 ? 0 : times[index] - times[index - 1]
-            previous = max(frames[index].envelope, previous - elapsed * 0.105)
-            frames[index].envelope = previous
+            frames[index].envelope = max(frames[index].envelope, previous - elapsed * 0.105)
+            previous = min(cropLimit, frames[index].envelope)
         }
         var next: CGFloat = 0
         for index in frames.indices.reversed() {
             let elapsed = index + 1 == times.count ? 0 : times[index + 1] - times[index]
-            next = max(frames[index].envelope, next - elapsed * 0.17)
-            frames[index].envelope = next
+            frames[index].envelope = max(frames[index].envelope, next - elapsed * 0.17)
+            next = min(cropLimit, frames[index].envelope)
         }
         keyframes = frames
     }
