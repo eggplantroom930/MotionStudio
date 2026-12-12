@@ -35,7 +35,7 @@ enum StudioIcon: String, CaseIterable, Identifiable {
 
 @MainActor
 final class StudioIdentity: ObservableObject {
-    static let defaultName = "MotionStudio"
+    static let defaultName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "MotionStudio"
     private let defaults = UserDefaults.standard
     private static let imageURL = URL.applicationSupportDirectory.appending(path: "WorkspaceIcon.jpg")
 
@@ -128,6 +128,9 @@ struct StudioIdentitySettings: View {
                             .onChange(of: identity.name) { _, name in
                                 if name.count > 32 { identity.name = String(name.prefix(32)) }
                             }
+                    }
+                    if identity.name != StudioIdentity.defaultName {
+                        Button("기본 이름으로 복원") { identity.name = StudioIdentity.defaultName }
                     }
                     ForEach(StudioIcon.allCases) { icon in
                         Button {

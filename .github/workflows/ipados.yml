@@ -11,6 +11,10 @@ on:
         description: Also run tests on an iPad simulator
         type: boolean
         default: false
+      app_display_name:
+        description: Optional iPad Home Screen name for the unsigned IPA
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -56,6 +60,8 @@ jobs:
           xcodegen --version
           xcodegen generate
       - name: Build unsigned ARM64 app
+        env:
+          MOTIONSTUDIO_DISPLAY_NAME: ${{ inputs.app_display_name }}
         run: |
           xcodebuild build -project MotionStudio.xcodeproj -scheme MotionStudio \
             -configuration Release -destination 'generic/platform=iOS' \
@@ -65,10 +71,13 @@ jobs:
           test "$(lipo -archs "$app/MotionStudio")" = arm64
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
-          scripts/package-ipa.sh "$app" build/MotionStudio.ipa
+          scripts/package-ipa.sh "$app" build/MotionStudio.ipa "$MOTIONSTUDIO_DISPLAY_NAME"
+          scripts/package-ipa.sh "$app" "$RUNNER_TEMP/display-name-test.ipa" "모션 테스트"
+          actual="$(unzip -p "$RUNNER_TEMP/display-name-test.ipa" Payload/MotionStudio.app/Info.plist | plutil -extract CFBundleDisplayName raw -)"
+          test "$actual" = "모션 테스트"
       - uses: actions/upload-artifact@v4
         with:
-          name: MotionStudio.ipa
+          name: MotionStudio-Install
           path: build/MotionStudio.ipa
           if-no-files-found: error
           retention-days: 14

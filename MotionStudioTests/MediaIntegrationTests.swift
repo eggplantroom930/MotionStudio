@@ -25,6 +25,47 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertEqual(edited.frames.timestamps, clip.frames.timestamps)
     }
 
+    func testMP4ExportKeepsRasterAudioAndFrameTimes() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "xvycc-5994"))
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let appearance = VideoPhotoExport.Appearance(plates: nil, cover: .mosaic, zoom: 1.15, edges: .fill)
+        try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: .rec709,
+                                          container: .mp4, to: output)
+        let edited = try await MediaImport.open(output)
+        XCTAssertEqual(edited.geometry.displaySize, clip.geometry.displaySize)
+        XCTAssertEqual(edited.frames.timestamps, clip.frames.timestamps)
+        XCTAssertTrue(edited.metadata.hasAudio)
+    }
+
+    func testRecentProjectKeepsSourceBytesAndRestoresPastEdits() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        let source = try fixtureURL(named: "uneven-pts")
+        let first = ProjectSnapshot()
+        let record = try await store.create(source: source, snapshot: first)
+        var edited = first
+        edited.edits.zoom = 1.4
+        edited.edits.edges = .black
+        edited.edits.selection = PixelRect(CGRect(x: 0.25, y: 0.2, width: 0.08, height: 0.15))
+        let updated = try await store.save(id: record.id, snapshot: edited)
+        edited.frameIndex = 3
+        let seeked = try await store.save(id: record.id, snapshot: edited)
+        XCTAssertEqual(seeked.revisions, updated.revisions)
+
+        let reopened = ProjectStore(root: root)
+        let projects = try await reopened.recent()
+        XCTAssertEqual(projects.first?.id, record.id)
+        let (_, latest, retained) = try await reopened.load(id: record.id)
+        XCTAssertEqual(latest, edited)
+        XCTAssertEqual(try Data(contentsOf: retained), try Data(contentsOf: source))
+        let (_, previous, _) = try await reopened.load(id: record.id, revisionID: try XCTUnwrap(record.revisions.first?.id))
+        XCTAssertEqual(previous, first)
+        _ = try await MediaImport.openProjectMedia(retained)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: retained.path))
+    }
+
     func testApproachSpeedExportRetimesFramesAndKeepsAudio() async throws {
         let clip = try await MediaImport.open(fixtureURL(named: "xvycc-5994"))
         let samples = clip.frames.timestamps.enumerated().map { index, time in

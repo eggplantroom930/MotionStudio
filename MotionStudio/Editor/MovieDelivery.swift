@@ -1,0 +1,57 @@
+import SwiftUI
+import UIKit
+
+enum MovieDestination: Equatable { case photos, files }
+
+final class MovieDelivery: Identifiable {
+    let id = UUID()
+    let url: URL
+    private let source: MediaImport.StagedVideo?
+    private let temporaryDirectory: URL?
+
+    init(source: MediaImport.StagedVideo) {
+        self.source = source
+        url = source.url
+        temporaryDirectory = nil
+    }
+
+    init(sourceName: String, container: VideoPhotoExport.Container) throws {
+        let directory = URL.temporaryDirectory.appending(path: id.uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let name = (sourceName as NSString).deletingPathExtension
+        url = directory.appending(path: name + "-편집." + container.rawValue)
+        source = nil
+        temporaryDirectory = directory
+    }
+
+    deinit {
+        if let temporaryDirectory { try? FileManager.default.removeItem(at: temporaryDirectory) }
+    }
+}
+
+struct MovieDeliveryPicker: UIViewControllerRepresentable {
+    let delivery: MovieDelivery
+    let completion: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(completion: completion) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [delivery.url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) { }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let completion: (Bool) -> Void
+
+        init(completion: @escaping (Bool) -> Void) { self.completion = completion }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            completion(!urls.isEmpty)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { completion(false) }
+    }
+}

@@ -15,19 +15,23 @@ final class EditorModel: ObservableObject {
     @Published private(set) var progress: TrackingProgress?
     @Published private(set) var plateProgress: TrackingProgress?
     @Published private(set) var plateMasks: PlateTrackResult?
-    @Published var plateCover: PlateCover = .mosaic
+    @Published var plateCover: PlateCover = .mosaic { didSet { scheduleProjectSave() } }
     @Published private(set) var isSavingMovie = false
+    @Published private(set) var movieDelivery: MovieDelivery?
     @Published private(set) var isImporting = false
     @Published private(set) var isPlaying = false
-    @Published var isSubjectLockEnabled = true
-    @Published var trackingMode: TrackingMode = .vision
-    @Published var subjectLockStrength = 1.0
-    @Published var isApproachBalanceEnabled = false
-    @Published var approachBalanceStrength = 1.0
-    @Published var previewZoom = 1.0
+    @Published var isSubjectLockEnabled = true { didSet { scheduleProjectSave() } }
+    @Published var trackingMode: TrackingMode = .vision { didSet { scheduleProjectSave() } }
+    @Published var subjectLockStrength = 1.0 { didSet { scheduleProjectSave() } }
+    @Published var isApproachBalanceEnabled = false { didSet { scheduleProjectSave() } }
+    @Published var approachBalanceStrength = 1.0 { didSet { scheduleProjectSave() } }
+    @Published var previewZoom = 1.0 { didSet { scheduleProjectSave() } }
+    @Published var stabilizationEdges: StabilizationEdges = .fill { didSet { scheduleProjectSave() } }
     @Published private(set) var playbackRate: Float = 1
     @Published var errorMessage: String?
     @Published private(set) var status = "영상을 열어 시작하세요."
+    @Published private(set) var currentProject: RecentProject?
+    @Published private(set) var projects: [RecentProject] = []
 
     let player = AVPlayer()
     private var trackingTask: Task<Void, Never>?
@@ -35,6 +39,9 @@ final class EditorModel: ObservableObject {
     private var playbackTask: Task<Void, Never>?
     private var plateTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    private var projectSaveTask: Task<Void, Never>?
+    private let projectsStore = ProjectStore.shared
+    private var applyingProject = false
 
     var isTracking: Bool { progress != nil }
     var isBusy: Bool { isTracking || isImporting || plateProgress != nil || isSavingMovie }
@@ -43,6 +50,10 @@ final class EditorModel: ObservableObject {
 
     var currentSample: TrackSample? { result?.sample(at: frameIndex) }
     var effectiveLockStrength: Double { isSubjectLockEnabled ? subjectLockStrength : 0 }
+    var stabilizationViewport: StabilizationViewport {
+        .init(zoom: CGFloat(previewZoom), edges: stabilizationEdges,
+              maximumShift: (trackingPreview?.maximumShift ?? 0) * CGFloat(effectiveLockStrength))
+    }
     var effectiveSpeedStrength: Double {
         isApproachBalanceEnabled && trackingPreview?.canBalanceApproach == true ? approachBalanceStrength : 0
     }
@@ -50,9 +61,7 @@ final class EditorModel: ObservableObject {
         plateMasks?.hasDetections == true || previewZoom != 1 || effectiveSpeedStrength > 0
             || (trackingPreview != nil && effectiveLockStrength > 0)
     }
-    var needsRec709ForMovie: Bool {
-        hasMovieEdits && VideoFormat.isXVYCCTransfer(clip?.metadata.transferFunction)
-    }
+    var needsRec709ForMovie: Bool { VideoFormat.isXVYCCTransfer(clip?.metadata.transferFunction) }
 
     func importVideo(_ load: () async throws -> VideoClip) async {
         guard !isBusy else { return }
@@ -61,22 +70,22 @@ final class EditorModel: ObservableObject {
         defer { isImporting = false }
 
         do {
+            await flushProject()
             let next = try await load()
             try Task.checkCancellation()
-            previewTask?.cancel()
-            let item = AVPlayerItem(asset: next.asset)
-            item.audioTimePitchAlgorithm = .timeDomain
-            player.replaceCurrentItem(with: item)
-            clip = next
-            frameIndex = 0
-            selection = nil
-            result = nil
-            correctingFrame = nil
-            trackingPreview = nil
-            plateMasks = nil
-            previewZoom = 1
+            let snapshot = ProjectSnapshot()
+            do {
+                let project = try await projectsStore.create(source: next.asset.url, snapshot: snapshot)
+                install(next, project: project, snapshot: snapshot, motion: nil)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                install(next, project: nil, snapshot: snapshot, motion: nil)
+                status = "프로젝트를 자동 저장하지 못했습니다."
+                showError(error)
+                return
+            }
             status = "미리보기에서 피사체를 탭하거나 영역을 드래그하세요."
-            loadPreview()
         } catch is CancellationError {
             return
         } catch {
@@ -84,15 +93,115 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    func reloadProjects() async {
+        await flushProject()
+        do { projects = try await projectsStore.recent() }
+        catch { showError(error) }
+    }
+
+    func openProject(_ project: RecentProject, revision: UUID? = nil) async {
+        guard !isBusy else { return }
+        pause()
+        isImporting = true
+        defer { isImporting = false }
+        do {
+            await flushProject()
+            let (stored, snapshot, url) = try await projectsStore.load(id: project.id, revisionID: revision)
+            let next = try await MediaImport.openProjectMedia(url)
+            let motion: TrackingPreview?
+            if let tracking = snapshot.edits.tracking {
+                motion = try await TrackingPreview.prepare(result: tracking, geometry: next.geometry)
+            } else { motion = nil }
+            try Task.checkCancellation()
+            install(next, project: stored, snapshot: snapshot, motion: motion)
+            if revision != nil { await flushProject() }
+            status = revision == nil ? "프로젝트를 다시 열었습니다." : "선택한 편집 기록을 복원했습니다."
+        } catch is CancellationError {
+            return
+        } catch { showError(error) }
+    }
+
+    private func install(_ next: VideoClip, project: RecentProject?, snapshot: ProjectSnapshot, motion: TrackingPreview?) {
+        applyingProject = true
+        defer { applyingProject = false }
+        previewTask?.cancel()
+        let item = AVPlayerItem(asset: next.asset)
+        item.audioTimePitchAlgorithm = .timeDomain
+        player.replaceCurrentItem(with: item)
+        clip = next
+        currentProject = project
+        if let project { updateRecent(project) }
+        let edits = snapshot.edits
+        frameIndex = max(0, min(snapshot.frameIndex, next.frames.timestamps.count - 1))
+        selection = edits.selection?.rect
+        correctingFrame = edits.correctingFrame
+        result = edits.tracking
+        trackingPreview = motion
+        plateMasks = edits.masks
+        plateCover = edits.cover
+        trackingMode = edits.trackingMode
+        isSubjectLockEnabled = edits.lockEnabled
+        subjectLockStrength = edits.lockStrength
+        isApproachBalanceEnabled = edits.speedEnabled
+        approachBalanceStrength = edits.speedStrength
+        previewZoom = edits.zoom
+        stabilizationEdges = edits.edges
+        refreshPlateCover()
+    }
+
+    private var projectSnapshot: ProjectSnapshot {
+        ProjectSnapshot(frameIndex: frameIndex, edits: .init(
+            selection: selection.map(PixelRect.init), correctingFrame: correctingFrame, tracking: result,
+            masks: plateMasks, cover: plateCover, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
+            lockStrength: subjectLockStrength, speedEnabled: isApproachBalanceEnabled, speedStrength: approachBalanceStrength,
+            zoom: previewZoom, edges: stabilizationEdges
+        ))
+    }
+
+    private func scheduleProjectSave() {
+        guard !applyingProject, currentProject != nil else { return }
+        projectSaveTask?.cancel()
+        projectSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(550))
+            guard !Task.isCancelled else { return }
+            await self?.saveProject()
+        }
+    }
+
+    func flushProject() async {
+        projectSaveTask?.cancel()
+        projectSaveTask = nil
+        await saveProject()
+    }
+
+    private func saveProject() async {
+        guard let id = currentProject?.id else { return }
+        do {
+            let saved = try await projectsStore.save(id: id, snapshot: projectSnapshot)
+            if currentProject?.id == id { currentProject = saved }
+            updateRecent(saved)
+        } catch is CancellationError {
+            return
+        } catch { showError(error) }
+    }
+
+    private func updateRecent(_ project: RecentProject) {
+        projects.removeAll { $0.id == project.id }
+        projects.append(project)
+        projects.sort { $0.updatedAt > $1.updatedAt }
+    }
+
     func select(_ region: CGRect) {
         guard canSelect, !region.isEmpty else { return }
         selection = region
         status = "선택한 프레임에서 정방향 추적을 시작할 수 있습니다."
+        scheduleProjectSave()
     }
 
     func adjustSelection(_ component: SelectionComponent, value: Double) {
         guard canSelect, let selection else { return }
         self.selection = component.setting(CGFloat(value), in: selection)
+        scheduleProjectSave()
     }
 
     func editTrackedRegion() {
@@ -103,6 +212,7 @@ final class EditorModel: ObservableObject {
         correctingFrame = nil
         selection = clip.geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
         status = "영역을 조정한 뒤 정방향 추적을 다시 시작하세요."
+        scheduleProjectSave()
     }
 
     func startCorrection() {
@@ -112,6 +222,7 @@ final class EditorModel: ObservableObject {
             selection = clip.geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
         }
         status = "현재 프레임의 영역을 고친 뒤 수정 적용을 누르세요."
+        scheduleProjectSave()
     }
 
     func resetSubject() {
@@ -122,6 +233,7 @@ final class EditorModel: ObservableObject {
         correctingFrame = nil
         trackingPreview = nil
         status = "피사체를 초기화했습니다. 새 영역을 선택하세요."
+        scheduleProjectSave()
     }
 
     func seek(to index: Int) {
@@ -138,6 +250,7 @@ final class EditorModel: ObservableObject {
         }
         frameIndex = target
         loadPreview()
+        scheduleProjectSave()
     }
 
     func togglePlayback() {
@@ -199,6 +312,7 @@ final class EditorModel: ObservableObject {
         syncPlaybackTime()
         stopPlayback()
         loadPreview()
+        scheduleProjectSave()
     }
 
     private func stopPlayback() {
@@ -254,6 +368,7 @@ final class EditorModel: ObservableObject {
                 trackingPreview = motion
                 self.selection = nil
                 correctingFrame = nil
+                scheduleProjectSave()
                 if prefix != nil, tracked.termination == .endOfClip {
                     status = "수정 프레임부터 다시 추적했습니다."
                 } else if tracked.samples.count == 1 {
@@ -305,6 +420,7 @@ final class EditorModel: ObservableObject {
                 try Task.checkCancellation()
                 plateMasks = masks
                 refreshPlateCover()
+                scheduleProjectSave()
                 status = masks.hasDetections
                     ? "가려진 영상을 재생해 확인하세요. 빠진 영역은 직접 추가할 수 있습니다."
                     : "번호판을 찾지 못했습니다. 가릴 영역을 선택한 뒤 직접 추가하세요."
@@ -326,6 +442,7 @@ final class EditorModel: ObservableObject {
         plateMasks = nil
         refreshPlateCover()
         status = "번호판 가림을 초기화했습니다."
+        scheduleProjectSave()
     }
 
     func refreshPlateCover() {
@@ -340,35 +457,47 @@ final class EditorModel: ObservableObject {
         if !isPlaying { loadPreview() }
     }
 
-    func saveMovieToPhotos(colorPolicy: VideoPhotoExport.ColorPolicy = .original) {
+    func deliverMovie(
+        to destination: MovieDestination, original: Bool, container: VideoPhotoExport.Container = .mov,
+        colorPolicy: VideoPhotoExport.ColorPolicy = .original
+    ) {
         guard let clip, !isBusy else { return }
-        let render: Bool
-        switch colorPolicy {
-        case .original: render = hasMovieEdits
-        case .rec709: render = true
-        }
         pause()
+        if original, destination == .files {
+            movieDelivery = MovieDelivery(source: clip.source)
+            return
+        }
         isSavingMovie = true
-        status = "사진 앱에 저장할 영상을 준비하는 중입니다."
+        status = "내보낼 영상을 준비하는 중입니다."
         let appearance = VideoPhotoExport.Appearance(
             plates: plateMasks, cover: plateCover, tracking: trackingPreview,
-            lockStrength: effectiveLockStrength, zoom: previewZoom, speedStrength: effectiveSpeedStrength
+            lockStrength: effectiveLockStrength, zoom: previewZoom, speedStrength: effectiveSpeedStrength,
+            edges: stabilizationEdges
         )
         saveTask = Task {
-            let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
             defer {
-                try? FileManager.default.removeItem(at: output)
                 isSavingMovie = false
                 saveTask = nil
             }
             do {
-                try await PhotoLibrarySave.authorize()
-                if render {
-                    try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: colorPolicy, to: output)
+                if destination == .photos { try await PhotoLibrarySave.authorize() }
+                let delivery: MovieDelivery
+                if original {
+                    delivery = MovieDelivery(source: clip.source)
+                } else {
+                    delivery = try MovieDelivery(sourceName: clip.metadata.fileName, container: container)
+                    try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: colorPolicy,
+                                                      container: container, to: delivery.url)
                 }
                 try Task.checkCancellation()
-                try await PhotoLibrarySave.save(render ? output : clip.asset.url, type: .video)
-                status = "사진 앱에 영상을 저장했습니다."
+                switch destination {
+                case .photos:
+                    try await PhotoLibrarySave.save(delivery.url, type: .video)
+                    status = "사진 앱에 영상을 저장했습니다."
+                case .files:
+                    movieDelivery = delivery
+                    status = "파일을 저장할 위치를 선택하세요."
+                }
             } catch is CancellationError {
                 status = "영상 저장을 취소했습니다."
             } catch {
@@ -376,6 +505,12 @@ final class EditorModel: ObservableObject {
                 showError(error)
             }
         }
+    }
+
+    func finishMovieDelivery(saved: Bool) {
+        guard movieDelivery != nil else { return }
+        movieDelivery = nil
+        status = saved ? "파일 앱에 영상을 저장했습니다." : "파일 저장을 취소했습니다."
     }
 
     func cancelMovieSave() {

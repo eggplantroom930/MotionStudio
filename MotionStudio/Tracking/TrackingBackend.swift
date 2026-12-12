@@ -2,7 +2,7 @@ import CoreVideo
 import CoreGraphics
 import Vision
 
-enum TrackingMode: String, CaseIterable, Identifiable {
+enum TrackingMode: String, CaseIterable, Codable, Identifiable {
     case vision
     case opticalFlowFast
     case opticalFlowAccurate

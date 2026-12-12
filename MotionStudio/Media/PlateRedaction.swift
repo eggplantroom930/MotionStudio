@@ -2,7 +2,7 @@ import CoreImage
 import CoreGraphics
 import Vision
 
-enum PlateCover: String, CaseIterable, Identifiable {
+enum PlateCover: String, CaseIterable, Codable, Identifiable {
     case mosaic, matchingColor
 
     var id: Self { self }

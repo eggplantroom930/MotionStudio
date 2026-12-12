@@ -6,14 +6,14 @@ struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer
     let tracking: TrackingPreview?
     let strength: Double
-    let zoom: CGFloat
+    let viewport: StabilizationViewport
 
     func makeUIView(context: Context) -> PlayerView {
         PlayerView(frame: .zero)
     }
 
     func updateUIView(_ view: PlayerView, context: Context) {
-        view.configure(player: player, tracking: tracking, strength: strength, zoom: zoom)
+        view.configure(player: player, tracking: tracking, strength: strength, viewport: viewport)
     }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
@@ -26,7 +26,7 @@ struct PlayerSurface: UIViewRepresentable {
         private var displayLink: CADisplayLink?
         private var tracking: TrackingPreview?
         private var strength = 0.0
-        private var zoom: CGFloat = 1
+        private var viewport = StabilizationViewport(zoom: 1, edges: .black)
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -44,11 +44,11 @@ struct PlayerSurface: UIViewRepresentable {
             fatalError("PlayerView is created by PlayerSurface")
         }
 
-        func configure(player: AVPlayer, tracking: TrackingPreview?, strength: Double, zoom: CGFloat) {
+        func configure(player: AVPlayer, tracking: TrackingPreview?, strength: Double, viewport: StabilizationViewport) {
             if playerLayer.player !== player { playerLayer.player = player }
             self.tracking = tracking
             self.strength = strength
-            self.zoom = zoom
+            self.viewport = viewport
             updateDisplayLink()
             if displayLink == nil { updateTracking() }
         }
@@ -94,12 +94,12 @@ struct PlayerSurface: UIViewRepresentable {
 
             let videoRect = playerLayer.videoRect
             let time = playerLayer.player?.currentTime() ?? .invalid
-            let frame = videoRect.isEmpty ? nil : tracking?.frame(at: time, strength: strength)
-            let viewport = ViewportTransform(translation: frame?.translation ?? .zero, zoom: zoom)
-            let transform = viewport.centered(in: videoRect.size)
+            let frame = videoRect.isEmpty ? nil : tracking?.frame(at: time, strength: strength, cropMargin: viewport.cropMargin)
+            let position = viewport.transform(translation: frame?.translation ?? .zero)
+            let transform = position.centered(in: videoRect.size)
             if playerLayer.affineTransform() != transform { playerLayer.setAffineTransform(transform) }
 
-            guard let region = frame?.region.map(viewport.visibleRegion) else {
+            guard let region = frame?.region.map(position.visibleRegion) else {
                 regionLayer.isHidden = true
                 return
             }

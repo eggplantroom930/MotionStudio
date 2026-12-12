@@ -3,6 +3,12 @@ import CoreImage
 import CoreVideo
 
 enum VideoPhotoExport {
+    enum Container: String, CaseIterable, Identifiable {
+        case mov, mp4
+        var id: Self { self }
+        var fileType: AVFileType { self == .mov ? .mov : .mp4 }
+    }
+
     enum ExportError: LocalizedError {
         case unsupported
         case unsupportedColor
@@ -65,6 +71,11 @@ enum VideoPhotoExport {
         var lockStrength: Double = 0
         var zoom: CGFloat = 1
         var speedStrength: Double = 0
+        var edges: StabilizationEdges = .black
+
+        var viewport: StabilizationViewport {
+            .init(zoom: zoom, edges: edges, maximumShift: (tracking?.maximumShift ?? 0) * CGFloat(lockStrength))
+        }
     }
 
     static func composition(
@@ -72,6 +83,7 @@ enum VideoPhotoExport {
         timedAsset: AVAsset? = nil, timingTrack: CMPersistentTrackID? = nil, retiming: SpeedRetiming? = nil
     ) -> AVMutableVideoComposition {
         let frames = clip.frames
+        let viewport = appearance.viewport
         let composition = AVMutableVideoComposition(asset: timedAsset ?? clip.asset) { request in
             let time = retiming?.sourceTime(at: request.compositionTime) ?? request.compositionTime
             guard time.isNumeric else {
@@ -83,8 +95,9 @@ enum VideoPhotoExport {
             let index = frames.index(atOrBefore: time)
             let regions = appearance.plates?.masks(at: index) ?? []
             let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover)
-            let offset = appearance.tracking?.frame(at: time, strength: appearance.lockStrength)?.translation ?? .zero
-            let output = transform(masked, translation: offset, zoom: appearance.zoom)
+            let offset = appearance.tracking?.frame(at: time, strength: appearance.lockStrength,
+                                                    cropMargin: viewport.cropMargin)?.translation ?? .zero
+            let output = transform(masked, viewport: viewport.transform(translation: offset))
             request.finish(with: output, context: nil)
         }
         composition.renderSize = clip.geometry.displaySize
@@ -101,7 +114,8 @@ enum VideoPhotoExport {
     }
 
     static func render(
-        clip: VideoClip, appearance: Appearance, colorPolicy: ColorPolicy = .original, to destination: URL
+        clip: VideoClip, appearance: Appearance, colorPolicy: ColorPolicy = .original,
+        container: Container = .mov, to destination: URL
     ) async throws {
         let inputFormats = try await clip.track.load(.formatDescriptions).map(VideoFormat.init)
         guard let format = inputFormats.first, format.supportsEditedExport,
@@ -115,7 +129,7 @@ enum VideoPhotoExport {
         let preset = max(clip.metadata.displayWidth, clip.metadata.displayHeight) > 4096
             ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
         guard let exporter = AVAssetExportSession(asset: exportAsset, presetName: preset),
-              exporter.supportedFileTypes.contains(.mov) else {
+              exporter.supportedFileTypes.contains(container.fileType) else {
             throw ExportError.unsupported
         }
 
@@ -125,7 +139,7 @@ enum VideoPhotoExport {
         )
         if retiming != nil { exporter.audioTimePitchAlgorithm = .spectral }
         exporter.outputURL = destination
-        exporter.outputFileType = .mov
+        exporter.outputFileType = container.fileType
         await withTaskCancellationHandler {
             await exporter.export()
         } onCancel: {
@@ -136,14 +150,10 @@ enum VideoPhotoExport {
         try await verify(destination, against: clip, color: color, retiming: retiming)
     }
 
-    private static func transform(_ image: CIImage, translation: CGVector, zoom: CGFloat) -> CIImage {
-        guard translation != .zero || zoom != 1 else { return image }
+    private static func transform(_ image: CIImage, viewport: ViewportTransform) -> CIImage {
+        guard viewport.translation != .zero || viewport.zoom != 1 else { return image }
         let extent = image.extent
-        let transform = CGAffineTransform(
-            a: zoom, b: 0, c: 0, d: zoom,
-            tx: extent.midX * (1 - zoom) + translation.dx * zoom * extent.width,
-            ty: extent.midY * (1 - zoom) - translation.dy * zoom * extent.height
-        )
+        let transform = viewport.coreImageTransform(in: extent)
         let background = CIImage(color: .black).cropped(to: extent)
         return image.transformed(by: transform).composited(over: background).cropped(to: extent)
     }

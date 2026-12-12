@@ -18,6 +18,7 @@ struct EditorView: View {
         var id: Self { self }
     }
 
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = EditorModel()
     @StateObject private var identity = StudioIdentity()
     @State private var importing = false
@@ -28,9 +29,12 @@ struct EditorView: View {
     @State private var fullscreen = false
     @State private var editingPhoto = false
     @State private var editingIdentity = false
+    @State private var showingProjects = false
     @State private var showInspector = true
     @State private var inspectorTab: InspectorTab = .tracking
     @State private var confirmingRec709 = false
+    @State private var rec709Target: MovieDestination = .photos
+    @State private var rec709Container: VideoPhotoExport.Container = .mov
 
     var body: some View {
         GeometryReader { geometry in
@@ -69,11 +73,22 @@ struct EditorView: View {
             PhotoPlateEditor().preferredColorScheme(.dark)
         }
         .sheet(isPresented: $editingIdentity) { StudioIdentitySettings(identity: identity) }
+        .sheet(isPresented: $showingProjects) { RecentProjectsView(model: model) }
+        .sheet(item: Binding(get: { model.movieDelivery }, set: { item in
+            if item == nil { model.finishMovieDelivery(saved: false) }
+        })) { delivery in
+            MovieDeliveryPicker(delivery: delivery, completion: model.finishMovieDelivery)
+        }
         .confirmationDialog("Rec.709 호환 저장", isPresented: $confirmingRec709, titleVisibility: .visible) {
-            Button("Rec.709로 사진 앱에 저장") { model.saveMovieToPhotos(colorPolicy: .rec709) }
+            Button("Rec.709로 계속") {
+                model.deliverMovie(to: rec709Target, original: false, container: rec709Container, colorPolicy: .rec709)
+            }
             Button("취소", role: .cancel) { }
         } message: {
-            Text("이 영상은 xvYCC 색을 사용합니다. 편집본을 Rec.709로 변환하면 일부 색이 달라질 수 있습니다. 해상도와 프레임 수는 저장 전에 확인합니다.")
+            Text("편집본을 Rec.709로 변환하면 일부 색이 달라질 수 있습니다. 해상도와 프레임 수는 저장 전에 확인합니다.")
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { Task { await model.flushProject() } }
         }
         .onChange(of: model.plateCover) { model.refreshPlateCover() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
@@ -167,6 +182,12 @@ struct EditorView: View {
                     Label("파일 앱", systemImage: "folder")
                 }
                 .keyboardShortcut("o", modifiers: .command)
+                Button { showingProjects = true } label: {
+                    Label("프로젝트 기록", systemImage: "clock.arrow.circlepath")
+                }
+                Button { editingIdentity = true } label: {
+                    Label("앱 이름 및 아이콘", systemImage: "app.badge")
+                }
             } label: {
                 toolbarLabel("열기", icon: "folder", compact: compact)
             }
@@ -204,12 +225,27 @@ struct EditorView: View {
     private func exportMenu(compact: Bool) -> some View {
         Menu {
             Button {
-                if model.needsRec709ForMovie { confirmingRec709 = true }
-                else { model.saveMovieToPhotos() }
+                if model.hasMovieEdits { exportEdited(to: .photos, container: .mov) }
+                else { model.deliverMovie(to: .photos, original: true) }
             } label: {
                 Label("동영상을 사진 앱에 저장", systemImage: "photo.badge.arrow.down")
             }
-            .disabled(model.clip == nil)
+            Menu("편집본을 파일로 저장") {
+                ForEach(VideoPhotoExport.Container.allCases) { container in
+                    Button(container.rawValue.uppercased()) { exportEdited(to: .files, container: container) }
+                }
+            }
+            Button { model.deliverMovie(to: .files, original: true) } label: {
+                Label("원본 파일 그대로 복사", systemImage: "document.on.document")
+            }
+            if model.clip?.metadata.bitsPerComponent == 8 {
+                Menu("Rec.709 호환 저장") {
+                    Button("사진 앱 · MOV") { confirmRec709(to: .photos, container: .mov) }
+                    Button("파일 앱 · MOV") { confirmRec709(to: .files, container: .mov) }
+                    Button("파일 앱 · MP4") { confirmRec709(to: .files, container: .mp4) }
+                }
+            }
+            Divider()
             Button { export(.json) } label: {
                 Label("추적 JSON 내보내기", systemImage: "doc.text")
             }
@@ -223,6 +259,17 @@ struct EditorView: View {
         }
         .buttonStyle(.borderedProminent)
         .disabled(model.isBusy || model.clip == nil)
+    }
+
+    private func exportEdited(to destination: MovieDestination, container: VideoPhotoExport.Container) {
+        if model.needsRec709ForMovie { confirmRec709(to: destination, container: container) }
+        else { model.deliverMovie(to: destination, original: false, container: container) }
+    }
+
+    private func confirmRec709(to destination: MovieDestination, container: VideoPhotoExport.Container) {
+        rec709Target = destination
+        rec709Container = container
+        confirmingRec709 = true
     }
 
     private var viewer: some View {
@@ -244,7 +291,7 @@ struct EditorView: View {
                 .padding(12)
             } else if model.isSavingMovie {
                 HStack {
-                    ProgressView("사진 앱에 저장하는 중")
+                    ProgressView("내보내는 중")
                     Button("취소", role: .cancel, action: model.cancelMovieSave)
                 }
                 .padding(12)
@@ -352,8 +399,16 @@ struct EditorView: View {
                 }
                 Divider()
             }
-            percentageSlider("안정화 줌", value: $model.previewZoom, range: 1...2.5)
+            Picker("화면 가장자리", selection: $model.stabilizationEdges) {
+                ForEach(StabilizationEdges.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(model.isBusy)
+            percentageSlider("안정화 줌", value: $model.previewZoom, range: StabilizationViewport.zoomRange)
                 .disabled(model.isBusy)
+            if model.stabilizationEdges == .fill {
+                detail("적용 줌", Double(model.stabilizationViewport.zoom).formatted(.percent.precision(.fractionLength(0))))
+            }
         }
     }
 

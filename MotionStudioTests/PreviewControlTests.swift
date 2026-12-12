@@ -3,6 +3,40 @@ import XCTest
 @testable import MotionStudio
 
 final class PreviewControlTests: XCTestCase {
+    func testAutomaticFillCoversTheFrameAtTheZoomLimit() {
+        let frame = ViewportTransform.bounds
+        let shift = CGVector(dx: 0.42, dy: -0.37)
+        let black = StabilizationViewport(zoom: 1, edges: .black, maximumShift: 0.42)
+        let fill = StabilizationViewport(zoom: 1, edges: .fill, maximumShift: 0.42)
+        XCTAssertFalse(black.transform(translation: shift).visibleRegion(for: frame).contains(frame))
+        XCTAssertEqual(fill.zoom, 2.5)
+        let covered = fill.transform(translation: shift).visibleRegion(for: frame).insetBy(dx: -0.000001, dy: -0.000001)
+        XCTAssertTrue(covered.contains(frame))
+    }
+
+    func testSelectionCanMoveResizeAndDrawNarrowBoxes() {
+        let region = CGRect(x: 0.2, y: 0.2, width: 0.25, height: 0.2)
+        let tolerance = CGSize(width: 0.04, height: 0.04)
+        let minimum = CGSize(width: 0.01, height: 0.01)
+        let middle = CGPoint(x: region.midX, y: region.midY)
+        let move = RegionSelection.drag(at: middle, in: region, tolerance: tolerance)
+        let moved = RegionSelection.update(move, region: region, start: middle, end: CGPoint(x: 1, y: 1), minimum: minimum)
+        XCTAssertEqual(moved.maxX, 1, accuracy: 0.0001)
+        XCTAssertEqual(moved.maxY, 1, accuracy: 0.0001)
+        XCTAssertEqual(moved.width, region.width)
+
+        let right = CGPoint(x: region.maxX, y: region.midY)
+        let resize = RegionSelection.drag(at: right, in: region, tolerance: tolerance)
+        let resized = RegionSelection.update(resize, region: region, start: right, end: CGPoint(x: 0.7, y: 0.5), minimum: minimum)
+        XCTAssertEqual(resized.maxX, 0.7, accuracy: 0.0001)
+        XCTAssertEqual(resized.height, region.height, accuracy: 0.0001)
+
+        let strip = RegionSelection.update(.draw, region: nil, start: CGPoint(x: 0.3, y: 0.5),
+                                           end: CGPoint(x: 0.8, y: 0.507), minimum: minimum)
+        XCTAssertEqual(strip.width, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(strip.height, 0.01, accuracy: 0.0001)
+    }
+
     func testApproachBalanceSpeedsUpSlowGrowthAndSlowsRapidGrowth() throws {
         let samples = (0...30).map { index -> (CGFloat, CGSize) in
             let time = CGFloat(index) / 10

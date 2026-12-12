@@ -75,6 +75,21 @@ final class TrackingPreviewTests: XCTestCase {
         }
     }
 
+    func testZoomMarginCanCancelResidualTargetMovementWithoutExposingEdges() async throws {
+        let samples = (0..<36).map { index in
+            sample(index: index, time: CMTime(value: Int64(index), timescale: 30),
+                   x: 25 + CGFloat(index) * 0.3 + (index.isMultiple(of: 2) ? 3 : -3))
+        }
+        let preview = try await makePreview(samples: samples)
+        let viewport = StabilizationViewport(zoom: 1.5, edges: .fill, maximumShift: preview.maximumShift)
+        let positions = try (10...25).map { index in
+            let frame = try XCTUnwrap(preview.frame(at: CMTime(value: Int64(index), timescale: 30),
+                                                    strength: 1, cropMargin: viewport.cropMargin))
+            return viewport.transform(translation: frame.translation).visibleRegion(for: try XCTUnwrap(frame.region)).midX
+        }
+        XCTAssertEqual(try XCTUnwrap(positions.max()) - XCTUnwrap(positions.min()), 0, accuracy: 0.0001)
+    }
+
     private func makeRotatedPreview() async throws -> TrackingPreview {
         let samples = [
             TrackSample(frameIndex: 4, presentationTime: MediaTimestamp(CMTime(value: 4, timescale: 30)),

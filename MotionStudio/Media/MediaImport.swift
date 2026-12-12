@@ -5,15 +5,15 @@ enum MediaImport {
     /// Owns the working copy for as long as the editor or an import uses it.
     final class StagedVideo: Sendable {
         let url: URL
-        private let directory: URL
+        private let temporaryDirectory: URL?
 
-        fileprivate init(url: URL, directory: URL) {
+        fileprivate init(url: URL, temporaryDirectory: URL?) {
             self.url = url
-            self.directory = directory
+            self.temporaryDirectory = temporaryDirectory
         }
 
         deinit {
-            try? FileManager.default.removeItem(at: directory)
+            if let temporaryDirectory { try? FileManager.default.removeItem(at: temporaryDirectory) }
         }
     }
 
@@ -27,10 +27,14 @@ enum MediaImport {
             .appendingPathComponent("MotionStudio", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let destination = directory.appendingPathComponent(source.lastPathComponent)
-        let video = StagedVideo(url: destination, directory: directory)
+        let video = StagedVideo(url: destination, temporaryDirectory: directory)
         try copyOriginal(source, to: destination)
         try Task.checkCancellation()
         return video
+    }
+
+    static func openProjectMedia(_ url: URL) async throws -> VideoClip {
+        try await open(StagedVideo(url: url, temporaryDirectory: nil))
     }
 
     private static func copyOriginal(_ source: URL, to destination: URL) throws {
