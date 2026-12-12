@@ -122,6 +122,18 @@ final class OpenCVTrackingTests: XCTestCase {
         XCTAssertEqual(edit.plan.keyframes.count, clip.frames.timestamps.count)
     }
 
+    func testCinematicAnalysisKeepsAbsoluteFrameTimesWithinOneCut() async throws {
+        let clip = try await openFixture("opencv-motion")
+        let frames = 2...14
+        let shape = SubjectSelection(shape: .diamond, bounds: seedRegion)
+        let (edit, preview) = try await CinematicEdit.analyze(clip: clip, startFrame: 2, selection: shape,
+                                                            preview: nil, requireSubject: true, framing: .init(), frames: frames) { _, _ in }
+        let tracking = try XCTUnwrap(edit.subject)
+        XCTAssertNotNil(preview)
+        XCTAssertEqual(tracking.samples.map(\.frameIndex), Array(frames))
+        XCTAssertEqual(edit.plan.keyframes.map(\.time), clip.frames.timestamps[frames].map(MediaTimestamp.init))
+    }
+
     func testOpenCVTracksTheSelectedDiamondAndExportsItsMovingOutline() async throws {
         let clip = try await openFixture("opencv-motion")
         let diamond = SubjectSelection(shape: .diamond, bounds: seedRegion)

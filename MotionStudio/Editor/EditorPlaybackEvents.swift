@@ -28,13 +28,11 @@ struct EditorPlaybackEvents: ViewModifier {
             .onChange(of: look) { if model.isPlaying { model.refreshPlaybackComposition() } }
             .onChange(of: model.effectiveSpeedStrength) { model.updatePreviewSpeed() }
             .onReceive(Timer.publish(every: 0.08, on: .main, in: .common).autoconnect()) { _ in model.syncPlaybackTime() }
-            .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) {
+            .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification).receive(on: RunLoop.main)) {
                 model.playbackEnded($0)
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
-                guard let item = event.object as? AVPlayerItem, item === model.player.currentItem else { return }
-                model.pause()
-                model.showError(event.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? MediaError.unreadable)
+            .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification).receive(on: RunLoop.main)) {
+                model.playbackFailed($0)
             }
     }
 }

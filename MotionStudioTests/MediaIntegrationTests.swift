@@ -4,6 +4,51 @@ import XCTest
 @testable import MotionStudio
 
 final class MediaIntegrationTests: XCTestCase {
+    func testSplitCutsKeepIndependentTargetsAndExportTheirOwnSourceFrames() async throws {
+        let source = try fixtureURL(named: "uneven-pts")
+        let original = try Data(contentsOf: source)
+        let clip = try await MediaImport.open(source)
+        let projectDirectory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: projectDirectory) }
+        let bounds = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4)
+        let diamond = SubjectSelection(shape: .diamond, bounds: bounds)
+        let ellipse = SubjectSelection(shape: .ellipse, bounds: bounds)
+        let whole = CutSegment(bounds: .entire(clip.frames), trim: ClipTrim(first: 1, last: 5),
+                               cinematic: .init(target: .init(frameIndex: 1, selection: diamond)))
+        XCTAssertNil(whole.split(before: 1))
+        XCTAssertNil(whole.split(before: 6))
+        var (left, right) = try XCTUnwrap(whole.split(before: 3))
+        XCTAssertEqual(left.trim, ClipTrim(first: 1, last: 2))
+        XCTAssertEqual(right.trim, ClipTrim(first: 3, last: 5))
+        XCTAssertEqual(left.trim.timeRange(in: clip).end, right.trim.timeRange(in: clip).start)
+        XCTAssertEqual(left.trim.setting(.end, to: 5, in: clip.frames, within: left.bounds), left.trim)
+        XCTAssertEqual(right.trim.setting(.start, to: 0, in: clip.frames, within: right.bounds), right.trim)
+        XCTAssertEqual(left.cinematic.target?.selection, diamond)
+        XCTAssertNil(right.cinematic.target)
+        left.cinematic.speedEnabled = false
+        right.cinematic.target = .init(frameIndex: 3, selection: ellipse)
+
+        let store = ProjectStore(root: projectDirectory.appending(path: "projects"))
+        var snapshot = ProjectSnapshot(frameIndex: 3, activeCutID: right.id)
+        snapshot.edits.cuts = [left, right]
+        let project = try await store.create(source: source, snapshot: snapshot)
+        let (_, restored, retained) = try await store.load(id: project.id)
+        XCTAssertEqual(restored, snapshot)
+        XCTAssertEqual(try Data(contentsOf: retained), original)
+
+        for (number, cut) in [left, right].enumerated() {
+            let output = projectDirectory.appending(path: "Cut-\(number + 1).mov")
+            try await VideoPhotoExport.render(clip: clip, appearance: .init(plates: nil, cover: .mosaic), trim: cut.trim, to: output)
+            let saved = try await MediaImport.open(output)
+            let sourceTimes = clip.frames.timestamps[cut.trim.indices(in: clip.frames)]
+            let expected = sourceTimes.map { CMTimeSubtract($0, sourceTimes[sourceTimes.startIndex]) }
+            XCTAssertEqual(saved.frames.timestamps.map { CMTimeSubtract($0, saved.frames.timestamps[0]) }, expected)
+            XCTAssertEqual(saved.geometry.displaySize, clip.geometry.displaySize)
+        }
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
     func testTrimIncludesBothBoundaryFramesAndKeepsUnevenTiming() async throws {
         let source = try fixtureURL(named: "uneven-pts")
         let original = try Data(contentsOf: source)

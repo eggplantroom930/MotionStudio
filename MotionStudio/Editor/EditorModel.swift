@@ -65,6 +65,7 @@ final class EditorModel: ObservableObject {
     private var trackingTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var playbackTask: Task<Void, Never>?
+    private var isSeekingForPlayback = false
     private var plateTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var projectSaveTask: Task<Void, Never>?
@@ -605,10 +606,12 @@ final class EditorModel: ObservableObject {
         player.currentItem?.forwardPlaybackEndTime = trim?.timeRange(in: clip).end ?? .invalid
         refreshPlaybackComposition()
         isPlaying = true
+        isSeekingForPlayback = true
         previewTask?.cancel()
         playbackTask = Task {
             let reached = await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
             guard !Task.isCancelled, isPlaying else { return }
+            isSeekingForPlayback = false
             if reached {
                 let rate = approachRate(at: target)
                 player.defaultRate = rate
@@ -776,13 +779,22 @@ final class EditorModel: ObservableObject {
     func cancelCinematic() { cinematicTask?.cancel() }
 
     func playbackEnded(_ notification: Notification) {
-        guard isPlaying, let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
+        guard isPlaying, !isSeekingForPlayback, let clip, let item = notification.object as? AVPlayerItem,
+              item === player.currentItem, player.currentTime() >= clip.frames.timestamps[keptFrames.upperBound] else { return }
         seek(to: keptFrames.upperBound)
+    }
+
+    func playbackFailed(_ notification: Notification) {
+        guard isPlaying, !isSeekingForPlayback, let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
+        pause()
+        let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? MediaError.unreadable
+        status = "재생 중단 · \(error.localizedDescription)"
     }
 
     func pause() {
         guard isPlaying else { return }
         syncPlaybackTime()
+        guard isPlaying else { return }
         stopPlayback()
         loadPreview()
         scheduleProjectSave()
@@ -791,6 +803,7 @@ final class EditorModel: ObservableObject {
     private func stopPlayback() {
         playbackTask?.cancel()
         playbackTask = nil
+        isSeekingForPlayback = false
         isPlaying = false
         player.pause()
         playbackRate = 1

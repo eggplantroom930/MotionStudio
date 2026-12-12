@@ -27,7 +27,7 @@ struct CutSegment: Identifiable, Codable, Equatable {
 
     private func subcut(id: UUID, bounds: ClipTrim, trim: ClipTrim) -> Self {
         let frames = bounds.first...bounds.last
-        let tracking = tracking?.keepingSeed(in: frames)
+        let tracking = self.tracking?.keepingSeed(in: frames)
         var cinema = cinematic
         if let target = cinema.target, !frames.contains(target.frameIndex) { cinema.target = nil }
         if let edit = cinema.edit {

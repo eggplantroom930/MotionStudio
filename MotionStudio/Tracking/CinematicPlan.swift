@@ -51,10 +51,10 @@ struct CinematicPlan: Codable, Equatable {
         subjectResidual.reserveCapacity(times.count)
         for (index, time) in times.enumerated() {
             if index.isMultiple(of: 128) { try Task.checkCancellation() }
-            let cameraShift = camera.translation(at: time, strength: 1, margin: 0, framing: framing)
-            motion.append(CGPoint(x: cameraShift.dx, y: cameraShift.dy))
+            let cameraShift = camera.corrections[index].position
+            motion.append(cameraShift)
             if let lock = tracking?.frame(at: time, strength: 1, framing: framing) {
-                subjectResidual.append(CGPoint(x: lock.translation.dx - cameraShift.dx, y: lock.translation.dy - cameraShift.dy))
+                subjectResidual.append(CGPoint(x: lock.translation.dx - cameraShift.x, y: lock.translation.dy - cameraShift.y))
             } else {
                 subjectResidual.append(.zero)
             }
