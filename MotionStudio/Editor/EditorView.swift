@@ -18,7 +18,6 @@ struct EditorView: View {
         var id: Self { self }
     }
 
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var model = EditorModel()
     @StateObject private var identity = StudioIdentity()
@@ -72,18 +71,6 @@ struct EditorView: View {
         } message: {
             Text("편집본의 비트 심도, HDR 밝기 또는 색이 달라질 수 있습니다. 해상도와 프레임 수는 저장 전에 확인합니다.")
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { Task { await model.flushProject() } }
-        }
-        .onChange(of: model.plateCover) { model.refreshPlateCover() }
-        .onChange(of: model.previewZoom) { if model.isPlaying { model.refreshPlaybackComposition() } }
-        .onChange(of: model.stabilizationEdges) { if model.isPlaying { model.refreshPlaybackComposition() } }
-        .onChange(of: model.effectiveLockStrength) { if model.isPlaying { model.refreshPlaybackComposition() } }
-        .onChange(of: model.framing) { if model.isPlaying { model.refreshPlaybackComposition() } }
-        .onChange(of: model.isCameraStabilizationEnabled) { if model.isPlaying { model.refreshPlaybackComposition() } }
-        .onChange(of: model.cameraStrength) { if model.isPlaying { model.refreshPlaybackComposition() } }
-        .onChange(of: model.isApproachBalanceEnabled) { model.updatePreviewSpeed() }
-        .onChange(of: model.approachBalanceStrength) { model.updatePreviewSpeed() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
@@ -127,17 +114,7 @@ struct EditorView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .onReceive(Timer.publish(every: 0.08, on: .main, in: .common).autoconnect()) { _ in
-            model.syncPlaybackTime()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) {
-            model.playbackEnded($0)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
-            guard let item = event.object as? AVPlayerItem, item === model.player.currentItem else { return }
-            model.pause()
-            model.showError(event.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? MediaError.unreadable)
-        }
+        .modifier(EditorPlaybackEvents(model: model))
     }
 
     private var workspace: some View {

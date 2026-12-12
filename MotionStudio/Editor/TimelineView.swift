@@ -28,6 +28,17 @@ struct TimelineView: View {
                 .keyboardShortcut(.rightArrow, modifiers: [])
                 .disabled(model.frameIndex >= lastFrame)
 
+                if model.trackingPreview?.canBalanceApproach == true {
+                    Button {
+                        model.isApproachBalanceEnabled.toggle()
+                    } label: {
+                        Image(systemName: model.isApproachBalanceEnabled ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.33percent")
+                            .foregroundStyle(model.isApproachBalanceEnabled ? EditorPalette.accent : Color.secondary)
+                    }
+                    .accessibilityLabel(model.isApproachBalanceEnabled ? "접근 속도 보정 끄기" : "접근 속도 보정 켜기")
+                    .accessibilityValue("\(model.currentPreviewSpeed.formatted(.number.precision(.fractionLength(2))))배")
+                }
+
                 Spacer(minLength: 4)
                 if let time = model.currentTime {
                     Text("\(time.seconds.formatted(.number.precision(.fractionLength(3))))초")
