@@ -66,6 +66,8 @@ targets:
         buildPhase: resources
       - path: MotionStudioTests/Fixtures/opencv-motion.mp4
         buildPhase: resources
+      - path: MotionStudioTests/Fixtures/opencv-occlusion.mp4
+        buildPhase: resources
     dependencies:
       - target: MotionStudio
     settings:

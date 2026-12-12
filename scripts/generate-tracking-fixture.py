@@ -15,6 +15,7 @@ tile.putdata([(value, min(255, value + 20), max(0, value - 22))
               for value in (rng.randrange(35, 237) for _ in range(23 * 19))])
 patch = tile.resize((patch_width, patch_height), Image.Resampling.NEAREST).convert("RGBA")
 frames = bytearray()
+occluded_frames = bytearray()
 
 for index in range(26):
     center_x = 122 + index * 1.35
@@ -29,12 +30,15 @@ for index in range(26):
     )
     background = Image.new("RGBA", (width, height), (24, 33, 43, 255))
     foreground = patch.transform((width, height), Image.Transform.AFFINE, inverse, Image.Resampling.BILINEAR)
-    frames.extend(Image.alpha_composite(background, foreground).convert("RGB").tobytes())
+    frame = Image.alpha_composite(background, foreground).convert("RGB").tobytes()
+    frames.extend(frame)
+    occluded_frames.extend(background.convert("RGB").tobytes() if 13 <= index < 16 else frame)
 
-output = Path(__file__).resolve().parents[1] / "MotionStudioTests" / "Fixtures" / "opencv-motion.mp4"
-subprocess.run([
-    "ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgb24",
-    "-video_size", f"{width}x{height}", "-framerate", "30", "-i", "pipe:0",
-    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", "-crf", "17", "-an",
-    "-movflags", "+faststart", str(output),
-], input=frames, check=True)
+fixtures = Path(__file__).resolve().parents[1] / "MotionStudioTests" / "Fixtures"
+for name, data in [("opencv-motion", frames), ("opencv-occlusion", occluded_frames)]:
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgb24",
+        "-video_size", f"{width}x{height}", "-framerate", "30", "-i", "pipe:0",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", "-crf", "17", "-an",
+        "-movflags", "+faststart", str(fixtures / f"{name}.mp4"),
+    ], input=data, check=True)

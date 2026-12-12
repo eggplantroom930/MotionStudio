@@ -5,6 +5,8 @@ import XCTest
 @testable import MotionStudio
 
 final class OpenCVTrackingTests: XCTestCase {
+    private let seedRegion = CGRect(x: 76.0 / 320, y: 50.0 / 208, width: 92.0 / 320, height: 76.0 / 208)
+
     private struct Measurement: Codable {
         let engine: String
         let expectedFrames: Int
@@ -18,20 +20,13 @@ final class OpenCVTrackingTests: XCTestCase {
     }
 
     func testVisionAndOpenCVOnIdenticalMotion() async throws {
-        #if SWIFT_PACKAGE
-        let bundle = Bundle.module
-        #else
-        let bundle = Bundle(for: Self.self)
-        #endif
-        let url = try XCTUnwrap(bundle.url(forResource: "opencv-motion", withExtension: "mp4"))
-        let clip = try await MediaImport.open(url)
+        let clip = try await openFixture("opencv-motion")
         XCTAssertEqual(clip.frames.timestamps.count, 26)
-        let region = CGRect(x: 76.0 / 320, y: 50.0 / 208, width: 92.0 / 320, height: 76.0 / 208)
         var measurements: [Measurement] = []
 
         for mode in TrackingMode.allCases {
             let start = DispatchTime.now()
-            let result = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: region, mode: mode) { _ in }
+            let result = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion, mode: mode) { _ in }
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             let metrics = measure(mode: mode, result: result, expected: clip.frames.timestamps.count - 1, elapsed: elapsed)
             measurements.append(metrics)
@@ -65,6 +60,30 @@ final class OpenCVTrackingTests: XCTestCase {
         if let path = ProcessInfo.processInfo.environment["MOTIONSTUDIO_BENCHMARK_PATH"] {
             try report.write(to: URL(fileURLWithPath: path), options: .atomic)
         }
+    }
+
+    func testOpenCVStopsAtFirstFullyOccludedFrame() async throws {
+        let clip = try await openFixture("opencv-occlusion")
+        for mode in [TrackingMode.opticalFlowFast, .opticalFlowAccurate, .opticalFlowPlanar] {
+            let result = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion, mode: mode) { _ in }
+            XCTAssertEqual(result.termination, .targetLost, mode.title)
+            XCTAssertEqual(result.samples.filter { $0.state == .tracked }.count, 12, mode.title)
+            let lost = try XCTUnwrap(result.samples.last)
+            XCTAssertEqual(lost.frameIndex, 13, mode.title)
+            XCTAssertEqual(lost.state, .lost, mode.title)
+            XCTAssertNil(lost.bounds, mode.title)
+            XCTAssertEqual(lost.presentationTime, MediaTimestamp(clip.frames.timestamps[13]), mode.title)
+        }
+    }
+
+    private func openFixture(_ name: String) async throws -> VideoClip {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle(for: Self.self)
+        #endif
+        let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: "mp4"))
+        return try await MediaImport.open(url)
     }
 
     private func measure(mode: TrackingMode, result: TrackingResult, expected: Int, elapsed: Double) -> Measurement {

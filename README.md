@@ -47,7 +47,7 @@ MOTIONSTUDIO_BENCHMARK_PATH="$PWD/build/host-benchmark.json" swift test
 ```
  짧은 합성 H.264 1080p30·4K30·4K60 픽스처는 소스 및 편집본의 표시 크기, 비트 심도, PTS를 비교합니다. 이 검사는 iPad 실기기의 지속 처리량과 발열 측정을 대신하지 않습니다.
 
-GitHub Actions의 **Build iPadOS IPA**는 `main` push, `main` 대상 PR, 수동 실행을 지원합니다. 기본 실행은 macOS 공유 로직 테스트를 수행합니다. 수동 실행에서 `ipad_simulator`를 선택하면 iPad 시뮬레이터 테스트도 수행합니다. 실행의 Artifacts에서 **MotionStudio.ipa**를 내려받고 ZIP 안의 `MotionStudio.ipa`를 iPad에서 SideStore로 엽니다. SideStore에서 무료 Apple 계정으로 다시 서명한 후 설치합니다. CI는 인증서, 프로비저닝 프로파일, 특수 권한 없이 ARM64 앱을 패키징합니다.
+GitHub Actions의 **Build iPadOS IPA**는 `main` 및 `codex/motionstudio-v2` push, `main` 대상 PR, 수동 실행을 지원합니다. 기본 실행은 macOS 공유 로직 테스트를 수행합니다. 수동 실행에서 `ipad_simulator`를 선택하면 iPad 시뮬레이터 테스트도 수행합니다. 실행의 Artifacts에서 **MotionStudio.ipa**를 내려받고 ZIP 안의 `MotionStudio.ipa`를 iPad에서 SideStore로 엽니다. SideStore에서 무료 Apple 계정으로 다시 서명한 후 설치합니다. CI는 인증서, 프로비저닝 프로파일, 특수 권한 없이 ARM64 앱을 패키징합니다.
 
 로컬에서 동일한 장치 빌드를 생성하는 명령은 다음과 같습니다.
 
@@ -71,17 +71,18 @@ scripts/package-ipa.sh build/device/Build/Products/Release-iphoneos/MotionStudio
 | `samples[].presentationTime` | 원본 트랙의 `value`, `timescale`, `epoch`. 같은 epoch 내 시각은 `value / timescale`초이며 FPS로 재계산하지 않음 |
 | `samples[].bounds` | 원본 픽셀 단위의 소수 좌표 `x`, `y`, `width`, `height`. 추적이 끊긴 프레임에서는 생략 |
 | `samples[].state` | `seed`, `tracked`, `lost` |
-| `samples[].confidence` | Vision 결과가 있을 때의 값. 사용자 지정 시작 프레임에서는 생략 |
+| `samples[].confidence` | 선택한 엔진의 신뢰도. Vision과 OpenCV는 서로 다른 기준으로 계산합니다. 사용자 지정 시작 프레임에서는 생략 |
+| `samples[].motion` | OpenCV가 찾은 원본 픽셀 좌표의 네 꼭짓점, 회전·스케일, 재투영 오차, 유효 특징점 수 및 재탐색 여부 |
 | `termination` | `endOfClip` 또는 `targetLost`. 실패 프레임 이후 시각은 결과 범위 밖 |
 
 CSV는 UTF-8이며 프레임마다 한 행을 기록합니다. `pts_value`, `pts_timescale`, `pts_epoch`는 JSON과 같은 유리수 시각입니다. `x`, `y`, `box_width`, `box_height`는 원본 픽셀 좌표이며 추적 실패 시 빈 칸으로 기록됩니다. `source_width`, `source_height`에는 인코딩 래스터 크기를 기록합니다.
 
 ## 처리 경로와 제한
 
-- **Media**는 파일 복사, 메타데이터, 디코딩된 프레임의 타이밍 인덱스, 미리보기, 순차 디코더를 담당합니다. 재생에는 AVPlayer를 사용합니다. 일시 정지 미리보기는 최대 2048 픽셀, 분석 프록시는 긴 변 최대 960 픽셀입니다.
-- **Tracking**은 원본 크기 디코더에서 프레임 단위로 읽어 Core Image 프록시와 Vision에 전달합니다. 프록시 풀은 최대 3개 버퍼를 허용합니다. Vision 정규 좌표를 원본 픽셀로 환산합니다. 프레임 이미지는 전체 영상을 메모리에 쌓지 않으며, PTS 인덱스와 추적 기록은 프레임 수에 비례해 메모리를 사용합니다. 가져오기에서는 재생 타임라인의 PTS를 확인하기 위해 소스를 한 차례 순차 디코딩하므로 긴 영상은 열기까지 시간이 걸릴 수 있습니다.
+- **Media**는 파일 복사, 메타데이터, 디코딩된 프레임의 타이밍 인덱스, 미리보기, 순차 디코더를 담당합니다. 재생에는 AVPlayer를 사용합니다. 일시 정지 미리보기는 긴 변 최대 2048 픽셀입니다. 분석 프록시는 Vision 960, OpenCV 고속 720, 고정밀·평면 1440 픽셀까지 사용합니다.
+- **Tracking**은 원본 크기 디코더에서 프레임 단위로 읽어 Core Image로 분석 프록시를 만들고 선택한 엔진에 전달합니다. 프록시 풀은 최대 3개 버퍼를 허용합니다. 추적 결과의 정규 좌표를 원본 픽셀로 환산합니다. 프레임 이미지는 전체 영상을 메모리에 쌓지 않으며, PTS 인덱스와 추적 기록은 프레임 수에 비례해 메모리를 사용합니다. 가져오기에서는 재생 타임라인의 PTS를 확인하기 위해 소스를 한 차례 순차 디코딩하므로 긴 영상은 열기까지 시간이 걸릴 수 있습니다.
 - **Export**는 JSON/CSV와 별도의 동영상 호환 출력 경로를 제공합니다. 호환 출력은 분석용 BGRA 프록시 대신 원본 자산을 Core Image 합성에 공급합니다. 화면 이동과 확대는 영역 손실이나 보간을 일으킬 수 있으며, 호환 인코딩은 압축 손실도 발생할 수 있습니다.
 - 첫 버전의 입력은 AVFoundation에서 재생 가능한 단일 비디오 트랙과 고유한 표시 PTS로 제한됩니다. 일반적인 직각 회전과 반사 변환을 모델링하며 비표준 변환, 비정방형 픽셀과 클린 어퍼처의 표시 차이는 추가 검증이 필요합니다. 코덱의 실제 디코딩 실패는 미리보기 또는 추적 시 오류로 나타날 수 있습니다. 확인되지 않은 비트 심도와 색 정보는 미표기로 표시합니다.
-- 6000×4000과 8K, HDR, 장시간 영상의 실제 기기 검증은 별도입니다. FFV1/MKV와 무손실 이미지 시퀀스, 역방향 및 다중 포인트 추적, 프로젝트 자동 저장과 복구는 후속 범위입니다. 프로세스가 끝나면 현재 편집 세션은 복구되지 않습니다.
+- 6000×4000과 8K, HDR, 장시간 영상의 실제 기기 검증은 별도입니다. FFV1/MKV와 무손실 이미지 시퀀스, 역방향 타임라인 추적, 여러 타깃을 따로 지정하는 기능, 프로젝트 자동 저장과 복구는 후속 범위입니다. 프로세스가 끝나면 현재 편집 세션은 복구되지 않습니다.
 
 [개발 및 검증 체크리스트](docs/ROADMAP.md)
