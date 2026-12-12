@@ -28,6 +28,7 @@ struct VideoMetadata: Codable, Equatable {
     let transferFunction: String?
     let yCbCrMatrix: String?
     let hasAudio: Bool
+    var isHDR: Bool? = nil
 }
 
 struct VideoClip {

@@ -12,6 +12,8 @@ enum VideoPhotoExport {
     enum ExportError: LocalizedError {
         case unsupported
         case unsupportedColor
+        case bitDepthUnknown(String)
+        case colorConversionRequired(depth: Int, hdr: Bool)
         case rec709Required
         case formatChanged
         case colorChanged(expected: String, actual: String)
@@ -21,7 +23,10 @@ enum VideoPhotoExport {
         var errorDescription: String? {
             switch self {
             case .unsupported: "이 해상도나 코덱의 편집본을 저장할 수 없습니다."
-            case .unsupportedColor: "편집본 저장에는 비트 심도를 확인할 수 있는 8비트 SDR 영상이 필요합니다."
+            case .unsupportedColor: "입력 영상의 색 형식이 바뀝니다. Rec.709 호환 저장을 선택해 주세요."
+            case .bitDepthUnknown(let codec): "\(codec) 영상의 원본 비트 심도를 확인하지 못했습니다. Rec.709 호환 저장 또는 원본 파일 복사를 선택해 주세요."
+            case let .colorConversionRequired(depth, hdr):
+                "이 영상은 \(depth)비트 \(hdr ? "HDR" : "SDR")입니다. 편집본 저장에는 Rec.709 8비트 변환을 선택해 주세요."
             case .rec709Required: "이 영상은 xvYCC 전달 함수를 사용합니다. 편집본은 Rec.709 호환 저장을 선택하세요."
             case .formatChanged: "내보낸 영상의 해상도 또는 오디오 구성이 달라져 저장을 중단했습니다."
             case let .colorChanged(expected, actual): "색 정보 검증에 실패했습니다.\n기대값 \(expected)\n출력값 \(actual)"
@@ -37,6 +42,8 @@ enum VideoPhotoExport {
         func output(for source: VideoFormat) throws -> ColorTags {
             switch self {
             case .original:
+                guard let depth = source.bitsPerComponent else { throw ExportError.bitDepthUnknown(source.codec) }
+                guard depth == 8, !source.isHDR else { throw ExportError.colorConversionRequired(depth: depth, hdr: source.isHDR) }
                 guard !source.needsRec709ForEditedExport else { throw ExportError.rec709Required }
                 return ColorTags(primaries: source.colorPrimaries, transfer: source.transferFunction, matrix: source.yCbCrMatrix)
             case .rec709:
@@ -72,6 +79,7 @@ enum VideoPhotoExport {
         var zoom: CGFloat = 1
         var speedStrength: Double = 0
         var edges: StabilizationEdges = .black
+        var framing = StabilizationFraming()
 
         var viewport: StabilizationViewport {
             .init(zoom: zoom, edges: edges)
@@ -96,7 +104,8 @@ enum VideoPhotoExport {
             let regions = appearance.plates?.masks(at: index) ?? []
             let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover)
             let offset = appearance.tracking?.frame(at: time, strength: appearance.lockStrength,
-                                                    cropMargin: viewport.cropMargin)?.translation ?? .zero
+                                                    cropMargin: viewport.cropMargin, framing: appearance.framing,
+                                                    zoom: viewport.zoom)?.translation ?? .zero
             let output = renderViewport(masked, transform: viewport.transform(translation: offset), edges: viewport.edges)
             request.finish(with: output, context: nil)
         }
@@ -118,10 +127,8 @@ enum VideoPhotoExport {
         container: Container = .mov, to destination: URL
     ) async throws {
         let inputFormats = try await clip.track.load(.formatDescriptions).map(VideoFormat.init)
-        guard let format = inputFormats.first, format.supportsEditedExport,
-              inputFormats.allSatisfy({ $0 == format }) else {
-            throw ExportError.unsupportedColor
-        }
+        guard let format = inputFormats.first else { throw ExportError.unsupported }
+        if case .original = colorPolicy, !inputFormats.allSatisfy({ $0 == format }) { throw ExportError.unsupportedColor }
         let color = try colorPolicy.output(for: format)
         let retiming = try await SpeedRetiming.make(clip: clip, appearance: appearance)
         let timed = try await retiming?.composition(for: clip)

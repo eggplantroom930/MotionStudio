@@ -101,7 +101,8 @@ enum MediaImport {
             colorPrimaries: videoFormat.colorPrimaries,
             transferFunction: videoFormat.transferFunction,
             yCbCrMatrix: videoFormat.yCbCrMatrix,
-            hasAudio: hasAudio
+            hasAudio: hasAudio,
+            isHDR: videoFormat.isHDR
         )
         return VideoClip(
             asset: asset, track: track, source: video,

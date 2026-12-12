@@ -3,6 +3,8 @@ import SwiftUI
 
 @MainActor
 final class EditorModel: ObservableObject {
+    enum PointPicker: Equatable { case subject, start, end }
+
     @Published private(set) var clip: VideoClip?
     @Published private(set) var frameIndex = 0
     @Published private(set) var preview: CGImage?
@@ -28,6 +30,8 @@ final class EditorModel: ObservableObject {
     @Published var approachBalanceStrength = 1.0 { didSet { scheduleProjectSave() } }
     @Published var previewZoom = 1.0 { didSet { scheduleProjectSave() } }
     @Published var stabilizationEdges: StabilizationEdges = .fill { didSet { scheduleProjectSave() } }
+    @Published var framing = StabilizationFraming() { didSet { scheduleProjectSave() } }
+    @Published private(set) var pointPicker: PointPicker?
     @Published private(set) var playbackRate: Float = 1
     @Published var errorMessage: String?
     @Published private(set) var status = "영상을 열어 시작하세요."
@@ -65,7 +69,10 @@ final class EditorModel: ObservableObject {
         plateMasks?.hasDetections == true || previewZoom != 1 || effectiveSpeedStrength > 0
             || (trackingPreview != nil && effectiveLockStrength > 0)
     }
-    var needsRec709ForMovie: Bool { VideoFormat.isXVYCCTransfer(clip?.metadata.transferFunction) }
+    var needsRec709ForMovie: Bool {
+        guard let metadata = clip?.metadata else { return false }
+        return metadata.bitsPerComponent != 8 || metadata.isHDR == true || VideoFormat.isXVYCCTransfer(metadata.transferFunction)
+    }
     var compositesPlaybackViewport: Bool {
         stabilizationEdges == .fill && (previewZoom != 1 || (trackingPreview != nil && effectiveLockStrength > 0))
     }
@@ -163,6 +170,8 @@ final class EditorModel: ObservableObject {
         approachBalanceStrength = edits.speedStrength
         previewZoom = edits.zoom
         stabilizationEdges = edits.edges
+        framing = edits.framing ?? .init()
+        pointPicker = nil
         refreshPlateCover()
     }
 
@@ -172,7 +181,7 @@ final class EditorModel: ObservableObject {
             correctingFrame: correctingFrame, tracking: result,
             masks: plateMasks, cover: plateCover, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
             lockStrength: subjectLockStrength, speedEnabled: isApproachBalanceEnabled, speedStrength: approachBalanceStrength,
-            zoom: previewZoom, edges: stabilizationEdges
+            zoom: previewZoom, edges: stabilizationEdges, framing: framing
         ))
     }
 
@@ -230,6 +239,53 @@ final class EditorModel: ObservableObject {
         scheduleProjectSave()
     }
 
+    func beginPointPick(_ picker: PointPicker) {
+        guard !isBusy, trackingPreview != nil else { return }
+        pause()
+        pointPicker = pointPicker == picker ? nil : picker
+        if pointPicker != nil {
+            status = picker == .subject ? "미리보기의 피사체에서 기준점을 찍으세요." : "미리보기에서 기준점이 향할 위치를 찍으세요."
+        }
+    }
+
+    func pickPoint(inViewport point: CGPoint, transform: ViewportTransform) {
+        guard canSelect, let pointPicker else { return }
+        let point = StabilizationFraming.unitPoint(point)
+        switch pointPicker {
+        case .subject:
+            guard let time = currentTime,
+                  let local = trackingPreview?.subjectAnchor(at: time, sourcePoint: transform.sourcePoint(for: point)) else {
+                status = "추적이 유효한 프레임에서 기준점을 찍으세요."
+                return
+            }
+            framing.subject = local
+        case .start:
+            framing.start = point
+        case .end:
+            framing.end = point
+        }
+        self.pointPicker = nil
+        status = "구도 기준을 적용했습니다."
+    }
+
+    func setFramingTime(start: Bool) {
+        guard let time = currentTime, let trackingPreview else { return }
+        let time = min(trackingPreview.lastTime, max(trackingPreview.firstTime, time))
+        if start {
+            guard time < (framing.endTime?.time ?? trackingPreview.lastTime) else {
+                status = "시작 시각은 끝 시각보다 먼저여야 합니다."
+                return
+            }
+            framing.startTime = MediaTimestamp(time)
+        } else {
+            guard time > (framing.startTime?.time ?? trackingPreview.firstTime) else {
+                status = "끝 시각은 시작 시각보다 나중이어야 합니다."
+                return
+            }
+            framing.endTime = MediaTimestamp(time)
+        }
+    }
+
     func adjustSelection(_ component: SelectionComponent, value: Double) {
         guard canSelect, let subjectSelection else { return }
         let target = component.setting(CGFloat(value), in: subjectSelection.bounds)
@@ -274,6 +330,7 @@ final class EditorModel: ObservableObject {
         result = nil
         correctingFrame = nil
         trackingPreview = nil
+        pointPicker = nil
         status = "피사체를 초기화했습니다. 새 영역을 선택하세요."
         scheduleProjectSave()
     }
@@ -303,6 +360,7 @@ final class EditorModel: ObservableObject {
         guard !isBusy, let clip, let currentTime else { return }
         subjectSelection = nil
         correctingFrame = nil
+        pointPicker = nil
         let target = frameIndex == clip.frames.timestamps.count - 1 ? clip.frames.timestamps[0] : currentTime
         refreshPlaybackComposition()
         isPlaying = true
@@ -500,7 +558,7 @@ final class EditorModel: ObservableObject {
         if compositesPlaybackViewport {
             item.videoComposition = VideoPhotoExport.composition(clip: clip, appearance: .init(
                 plates: plateMasks, cover: plateCover, tracking: trackingPreview,
-                lockStrength: effectiveLockStrength, zoom: previewZoom, edges: stabilizationEdges
+                lockStrength: effectiveLockStrength, zoom: previewZoom, edges: stabilizationEdges, framing: framing
             ), preview: true)
         } else if let masks = plateMasks, masks.hasDetections {
             item.videoComposition = VideoPhotoExport.composition(clip: clip,
@@ -525,7 +583,7 @@ final class EditorModel: ObservableObject {
         let appearance = VideoPhotoExport.Appearance(
             plates: plateMasks, cover: plateCover, tracking: trackingPreview,
             lockStrength: effectiveLockStrength, zoom: previewZoom, speedStrength: effectiveSpeedStrength,
-            edges: stabilizationEdges
+            edges: stabilizationEdges, framing: framing
         )
         saveTask = Task {
             defer {

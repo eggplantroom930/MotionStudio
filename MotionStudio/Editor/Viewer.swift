@@ -6,6 +6,7 @@ struct Viewer: View {
     let openPhotos: () -> Void
     let openFiles: () -> Void
     @GestureState private var dragSelection: SubjectSelection?
+    @GestureState private var dragPoint: CGPoint?
 
     var body: some View {
         GeometryReader { geometry in
@@ -20,9 +21,12 @@ struct Viewer: View {
                 ZStack {
                     if model.isPlaying {
                         PlayerSurface(player: model.player, tracking: tracking, strength: strength, viewport: viewport,
-                                      compositesViewport: model.compositesPlaybackViewport)
+                                      compositesViewport: model.compositesPlaybackViewport, framing: model.framing)
                     } else if let frame = model.preview {
-                        let trackingFrame = model.currentTime.flatMap { tracking?.frame(at: $0, strength: strength, cropMargin: viewport.cropMargin) }
+                        let trackingFrame = model.currentTime.flatMap {
+                            tracking?.frame(at: $0, strength: strength, cropMargin: viewport.cropMargin,
+                                            framing: model.framing, zoom: viewport.zoom)
+                        }
                         let transform = viewport.transform(translation: trackingFrame?.translation ?? .zero)
                         let selected = dragSelection ?? model.subjectSelection
                         let region = (selected?.bounds ?? trackingFrame?.region).map(transform.visibleRegion)
@@ -33,7 +37,22 @@ struct Viewer: View {
                             RegionOutline(region: region, outline: outline, size: size, isSelection: selected != nil,
                                           vertexHandles: selected?.shape.editsVertices == true)
                         }
-                        if model.canSelect {
+                        if model.pointPicker != nil || model.framing.placement != .original {
+                            if let subject = trackingFrame?.subjectPoint {
+                                marker("scope", at: transform.visiblePoint(for: subject), in: size, color: .yellow)
+                            }
+                            if let target = trackingFrame?.destination, model.framing.placement != .original {
+                                marker("plus.circle", at: target, in: size, color: EditorPalette.accent)
+                            }
+                        }
+                        if let dragPoint {
+                            marker("plus.viewfinder", at: dragPoint, in: size, color: .white)
+                        }
+                        if model.canSelect, model.pointPicker != nil {
+                            Color.clear.contentShape(Rectangle())
+                                .gesture(pointGesture(in: size, transform: transform))
+                                .accessibilityHidden(true)
+                        } else if model.canSelect {
                             Color.clear
                                 .contentShape(Rectangle())
                                 .gesture(selectionGesture(in: size, transform: transform))
@@ -63,6 +82,30 @@ struct Viewer: View {
         .background(.black.opacity(0.72))
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(EditorPalette.line).allowsHitTesting(false) }
+    }
+
+    private func marker(_ icon: String, at point: CGPoint, in size: CGSize, color: Color) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 21, weight: .semibold))
+            .foregroundStyle(color)
+            .shadow(color: .black, radius: 2)
+            .position(x: point.x * size.width, y: point.y * size.height)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func pointGesture(in size: CGSize, transform: ViewportTransform) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($dragPoint) { value, point, _ in
+                point = normalized(value.location, in: size)
+            }
+            .onEnded { value in
+                model.pickPoint(inViewport: normalized(value.location, in: size), transform: transform)
+            }
+    }
+
+    private func normalized(_ point: CGPoint, in size: CGSize) -> CGPoint {
+        StabilizationFraming.unitPoint(CGPoint(x: point.x / max(1, size.width), y: point.y / max(1, size.height)))
     }
 
     private func selectionGesture(in size: CGSize, transform: ViewportTransform) -> some Gesture {

@@ -112,7 +112,7 @@ final class MediaIntegrationTests: XCTestCase {
         }
     }
 
-    func testMain10SDRAndHLGAreIdentifiedAndEditedExportIsRejected() async throws {
+    func testMain10SDRAndHLGRequireConsentAndExportToRec709() async throws {
         for fixture in ["main10-sdr", "main10-hlg"] {
             let clip = try await MediaImport.open(fixtureURL(named: fixture))
             let formats = try await clip.track.load(.formatDescriptions)
@@ -122,12 +122,21 @@ final class MediaIntegrationTests: XCTestCase {
 
             let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
             defer { try? FileManager.default.removeItem(at: output) }
+            let appearance = VideoPhotoExport.Appearance(plates: nil, cover: .mosaic, zoom: 1.05)
             do {
-                try await VideoPhotoExport.render(clip: clip, appearance: .init(plates: nil, cover: .mosaic, zoom: 1.05), to: output)
-                XCTFail("Edited export should reject \(fixture)")
-            } catch VideoPhotoExport.ExportError.unsupportedColor {
+                try await VideoPhotoExport.render(clip: clip, appearance: appearance, to: output)
+                XCTFail("Edited export should require conversion consent for \(fixture)")
+            } catch let VideoPhotoExport.ExportError.colorConversionRequired(depth, hdr) {
+                XCTAssertEqual(depth, 10)
+                XCTAssertEqual(hdr, fixture == "main10-hlg")
                 XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
             }
+            try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: .rec709, to: output)
+            let edited = try await MediaImport.open(output)
+            XCTAssertEqual(edited.metadata.bitsPerComponent, 8)
+            XCTAssertEqual(edited.metadata.isHDR, false)
+            XCTAssertEqual(edited.geometry.displaySize, clip.geometry.displaySize)
+            XCTAssertEqual(edited.frames.timestamps, clip.frames.timestamps)
         }
     }
 

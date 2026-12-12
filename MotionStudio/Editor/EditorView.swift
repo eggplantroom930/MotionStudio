@@ -62,13 +62,13 @@ struct EditorView: View {
         })) { delivery in
             MovieDeliveryPicker(delivery: delivery, completion: model.finishMovieDelivery)
         }
-        .confirmationDialog("Rec.709 호환 저장", isPresented: $confirmingRec709, titleVisibility: .visible) {
+        .confirmationDialog("Rec.709 8비트 SDR로 저장", isPresented: $confirmingRec709, titleVisibility: .visible) {
             Button("Rec.709로 계속") {
                 model.deliverMovie(to: rec709Target, original: false, container: rec709Container, colorPolicy: .rec709)
             }
             Button("취소", role: .cancel) { }
         } message: {
-            Text("편집본을 Rec.709로 변환하면 일부 색이 달라질 수 있습니다. 해상도와 프레임 수는 저장 전에 확인합니다.")
+            Text("편집본의 비트 심도, HDR 밝기 또는 색이 달라질 수 있습니다. 해상도와 프레임 수는 저장 전에 확인합니다.")
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { Task { await model.flushProject() } }
@@ -77,6 +77,7 @@ struct EditorView: View {
         .onChange(of: model.previewZoom) { if model.isPlaying { model.refreshPlaybackComposition() } }
         .onChange(of: model.stabilizationEdges) { if model.isPlaying { model.refreshPlaybackComposition() } }
         .onChange(of: model.effectiveLockStrength) { if model.isPlaying { model.refreshPlaybackComposition() } }
+        .onChange(of: model.framing) { if model.isPlaying { model.refreshPlaybackComposition() } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
@@ -267,7 +268,7 @@ struct EditorView: View {
             Button { model.deliverMovie(to: .files, original: true) } label: {
                 Label("원본 파일 그대로 복사", systemImage: "document.on.document")
             }
-            if model.clip?.metadata.bitsPerComponent == 8 {
+            if model.clip != nil {
                 Menu("Rec.709 호환 저장") {
                     Button("사진 앱 · MOV") { confirmRec709(to: .photos, container: .mov) }
                     Button("파일 앱 · MOV") { confirmRec709(to: .files, container: .mov) }
@@ -415,6 +416,8 @@ struct EditorView: View {
                 percentageSlider("고정 강도", value: $model.subjectLockStrength, range: 0...1)
                     .disabled(!model.isSubjectLockEnabled || model.isBusy)
 
+                framingControls
+
                 Divider()
                 let canBalance = model.trackingPreview?.canBalanceApproach == true
                 Toggle("접근 속도 보정", isOn: $model.isApproachBalanceEnabled)
@@ -439,7 +442,61 @@ struct EditorView: View {
             .disabled(model.isBusy)
             percentageSlider("안정화 줌", value: $model.previewZoom, range: StabilizationViewport.zoomRange)
                 .disabled(model.isBusy)
+            if model.result?.hasTrackedFrames == true {
+                Toggle("줌 여유 활용", isOn: $model.framing.usesCropRoom)
+                    .disabled(model.isBusy)
+                if model.framing.usesCropRoom {
+                    percentageSlider("줌 여유 활용 강도", value: $model.framing.cropRoomStrength, range: 0...1)
+                        .disabled(model.isBusy || model.previewZoom <= 1 || !model.isSubjectLockEnabled)
+                    if model.previewZoom <= 1 {
+                        Text("안정화 줌을 100%보다 높이면 네 방향의 여유를 사용할 수 있습니다.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
+    }
+
+    private var framingControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("화면 기준 위치", selection: $model.framing.placement) {
+                ForEach(StabilizationFraming.Placement.allCases) { Text($0.title).tag($0) }
+            }
+            HStack {
+                Button(model.pointPicker == .subject ? "기준점 선택 취소" : "피사체 기준점 찍기", systemImage: "scope") {
+                    model.beginPointPick(.subject)
+                }
+                Spacer()
+                if model.framing.subject != CGPoint(x: 0.5, y: 0.5) {
+                    Button("중앙") { model.framing.subject = CGPoint(x: 0.5, y: 0.5) }
+                }
+            }
+            if model.framing.placement != .original {
+                Button(model.framing.placement == .fixed ? "화면 목표점 찍기" : "A 위치 찍기", systemImage: "plus.circle") {
+                    model.beginPointPick(.start)
+                }
+            }
+            if model.framing.placement == .move {
+                Button("B 위치 찍기", systemImage: "plus.circle") { model.beginPointPick(.end) }
+                let a = model.framing.startTime?.time ?? model.trackingPreview?.firstTime
+                let b = model.framing.endTime?.time ?? model.trackingPreview?.lastTime
+                if let a, let b {
+                    detail("이동 구간", "\(a.seconds.formatted(.number.precision(.fractionLength(2))))–\(b.seconds.formatted(.number.precision(.fractionLength(2))))초")
+                }
+                HStack {
+                    Button("현재 프레임을 A로") { model.setFramingTime(start: true) }
+                    Button("현재 프레임을 B로") { model.setFramingTime(start: false) }
+                }
+                if model.framing.startTime != nil || model.framing.endTime != nil {
+                    Button("전체 추적 구간 사용") {
+                        model.framing.startTime = nil
+                        model.framing.endTime = nil
+                    }
+                }
+            }
+        }
+        .font(.subheadline)
+        .disabled(!model.isSubjectLockEnabled || model.isBusy)
     }
 
     private var plateControls: some View {

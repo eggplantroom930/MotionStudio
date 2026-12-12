@@ -8,6 +8,7 @@ struct PlayerSurface: UIViewRepresentable {
     let strength: Double
     let viewport: StabilizationViewport
     let compositesViewport: Bool
+    let framing: StabilizationFraming
 
     func makeUIView(context: Context) -> PlayerView {
         PlayerView(frame: .zero)
@@ -15,7 +16,7 @@ struct PlayerSurface: UIViewRepresentable {
 
     func updateUIView(_ view: PlayerView, context: Context) {
         view.configure(player: player, tracking: tracking, strength: strength, viewport: viewport,
-                       compositesViewport: compositesViewport)
+                       compositesViewport: compositesViewport, framing: framing)
     }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
@@ -30,6 +31,7 @@ struct PlayerSurface: UIViewRepresentable {
         private var strength = 0.0
         private var viewport = StabilizationViewport(zoom: 1, edges: .black)
         private var compositesViewport = false
+        private var framing = StabilizationFraming()
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -49,12 +51,13 @@ struct PlayerSurface: UIViewRepresentable {
         }
 
         func configure(player: AVPlayer, tracking: TrackingPreview?, strength: Double, viewport: StabilizationViewport,
-                       compositesViewport: Bool) {
+                       compositesViewport: Bool, framing: StabilizationFraming) {
             if playerLayer.player !== player { playerLayer.player = player }
             self.tracking = tracking
             self.strength = strength
             self.viewport = viewport
             self.compositesViewport = compositesViewport
+            self.framing = framing
             updateDisplayLink()
             if displayLink == nil { updateTracking() }
         }
@@ -101,7 +104,8 @@ struct PlayerSurface: UIViewRepresentable {
 
             let videoRect = playerLayer.videoRect
             let time = playerLayer.player?.currentTime() ?? .invalid
-            let frame = videoRect.isEmpty ? nil : tracking?.frame(at: time, strength: strength, cropMargin: viewport.cropMargin)
+            let frame = videoRect.isEmpty ? nil : tracking?.frame(at: time, strength: strength, cropMargin: viewport.cropMargin,
+                                                                 framing: framing, zoom: viewport.zoom)
             let position = viewport.transform(translation: frame?.translation ?? .zero)
             let transform = compositesViewport ? CGAffineTransform.identity : position.centered(in: videoRect.size)
             if playerLayer.affineTransform() != transform { playerLayer.setAffineTransform(transform) }

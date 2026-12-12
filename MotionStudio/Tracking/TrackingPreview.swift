@@ -6,6 +6,8 @@ struct TrackingPreview {
         let region: CGRect?
         let translation: CGVector
         var outline: [CGPoint]? = nil
+        var subjectPoint: CGPoint? = nil
+        var destination: CGPoint? = nil
     }
 
     private struct Keyframe {
@@ -17,12 +19,28 @@ struct TrackingPreview {
         var measuredCenter: CGPoint { observedCenter ?? center }
         var observedCenter: CGPoint? = nil
         var outline: [CGPoint]? = nil
+        var corners: [CGPoint]? = nil
+
+        var measuredBounds: CGRect {
+            CGRect(x: measuredCenter.x - size.width / 2, y: measuredCenter.y - size.height / 2,
+                   width: size.width, height: size.height)
+        }
+
+        var subjectCoordinates: SubjectCoordinates? { corners.flatMap { SubjectCoordinates(corners: $0) } }
+
+        func measuredPoint(_ local: CGPoint) -> CGPoint {
+            if let point = subjectCoordinates?.project(local), point.x.isFinite, point.y.isFinite { return point }
+            let region = measuredBounds
+            return CGPoint(x: region.minX + local.x * region.width, y: region.minY + local.y * region.height)
+        }
     }
 
     private static let smoothingRadius: CGFloat = 0.20
     private static let releaseDuration: CGFloat = 0.25
 
     private let startTime: CMTime
+    let lastTime: CMTime
+    var firstTime: CMTime { startTime }
     private let keyframes: [Keyframe]
     private let lossTime: CGFloat?
     private let approachSpeed: ApproachSpeedCurve?
@@ -33,7 +51,9 @@ struct TrackingPreview {
     static func prepare(result: TrackingResult, geometry: VideoGeometry) async throws -> Self {
         let start = result.samples.first?.presentationTime.time ?? .zero
         var recorded: [Keyframe] = []
+        var last = start
         var lossTime: CGFloat?
+        let order = geometry.displayCornerOrder()
         for sample in result.samples {
             try Task.checkCancellation()
             let time = CGFloat(CMTimeSubtract(sample.presentationTime.time, start).seconds)
@@ -48,13 +68,21 @@ struct TrackingPreview {
             let approachSize = (sample.outline ?? sample.motion?.corners).flatMap(Self.polygonSize)
                 .map { CGSize(width: $0, height: $0) }
                 ?? CGSize(width: sqrt(bounds.width * bounds.height), height: sqrt(bounds.width * bounds.height))
+            let encoded = bounds.rect
+            let corners = sample.motion?.corners ?? [
+                PixelPoint(x: encoded.minX, y: encoded.minY), PixelPoint(x: encoded.maxX, y: encoded.minY),
+                PixelPoint(x: encoded.maxX, y: encoded.maxY), PixelPoint(x: encoded.minX, y: encoded.maxY)
+            ]
+            let projected = order.count == 4 && corners.count == 4
+                ? order.map { geometry.displayPoint(fromSourcePixels: corners[$0]) } : nil
             recorded.append(Keyframe(time: time, center: CGPoint(x: region.midX, y: region.midY),
                                      size: region.size, approachSize: approachSize,
-                                     outline: sample.outline?.map(geometry.displayPoint(fromSourcePixels:))))
+                                     outline: sample.outline?.map(geometry.displayPoint(fromSourcePixels:)), corners: projected))
+            last = sample.presentationTime.time
         }
         let keyframes = try smooth(recorded)
         let approachSpeed = ApproachSpeedCurve(samples: keyframes.map { ($0.time, $0.approachSize ?? $0.size) })
-        return Self(startTime: start, keyframes: keyframes, lossTime: lossTime,
+        return Self(startTime: start, lastTime: last, keyframes: keyframes, lossTime: lossTime,
                     approachSpeed: approachSpeed)
     }
 
@@ -71,42 +99,61 @@ struct TrackingPreview {
         return approachSpeed.rate(at: CGFloat(CMTimeSubtract(time, startTime).seconds), strength: strength)
     }
 
-    func frame(at time: CMTime, strength: Double, cropMargin: CGFloat = 0) -> Frame? {
+    func subjectAnchor(at time: CMTime, sourcePoint: CGPoint) -> CGPoint? {
+        guard time.isNumeric, !keyframes.isEmpty else { return nil }
+        let elapsed = CGFloat(CMTimeSubtract(time, startTime).seconds)
+        guard elapsed >= 0, elapsed < (lossTime ?? .infinity) else { return nil }
+        let sample = position(at: elapsed)
+        if let local = sample.subjectCoordinates?.unproject(sourcePoint), local.x.isFinite, local.y.isFinite {
+            return StabilizationFraming.unitPoint(local)
+        }
+        let bounds = sample.measuredBounds
+        guard !bounds.isEmpty else { return nil }
+        return StabilizationFraming.unitPoint(CGPoint(x: (sourcePoint.x - bounds.minX) / bounds.width,
+                                                      y: (sourcePoint.y - bounds.minY) / bounds.height))
+    }
+
+    func frame(at time: CMTime, strength: Double, cropMargin: CGFloat = 0,
+               framing: StabilizationFraming = .init(), zoom: CGFloat = 1) -> Frame? {
         guard time.isNumeric else { return nil }
         let elapsed = CGFloat(CMTimeSubtract(time, startTime).seconds)
-        guard elapsed.isFinite, elapsed >= 0, let anchor = keyframes.first?.center else { return nil }
+        guard elapsed.isFinite, elapsed >= 0, let first = keyframes.first else { return nil }
         let amount = CGFloat(min(max(strength, 0), 1))
+        let seed = first.measuredPoint(framing.subject)
+        let original = CGPoint(x: seed.x + first.center.x - first.measuredCenter.x,
+                               y: seed.y + first.center.y - first.measuredCenter.y)
+        let destination = framing.destination(at: time, first: startTime, last: lastTime, original: original, zoom: zoom)
+        let anchor = CGPoint(x: 0.5 + (destination.x - 0.5) / zoom, y: 0.5 + (destination.y - 0.5) / zoom)
 
         if let lossTime, elapsed >= lossTime {
             let fraction = (elapsed - lossTime) / Self.releaseDuration
             guard fraction < 1, amount > 0, let last = keyframes.last else { return nil }
             let remaining = 1 - fraction * fraction * (3 - 2 * fraction)
-            let end = correction(for: last, anchor: anchor, amount: amount, cropMargin: cropMargin)
+            let end = correction(for: last, anchor: anchor, amount: amount, cropMargin: cropMargin, framing: framing)
             return Frame(region: nil, translation: CGVector(dx: end.dx * remaining, dy: end.dy * remaining))
         }
 
         let position = position(at: elapsed)
-        let offset = correction(for: position, anchor: anchor, amount: amount, cropMargin: cropMargin)
-        let region = CGRect(
-            x: position.measuredCenter.x - position.size.width / 2,
-            y: position.measuredCenter.y - position.size.height / 2,
-            width: position.size.width,
-            height: position.size.height
-        )
-        return Frame(region: region, translation: offset, outline: position.outline)
+        let offset = correction(for: position, anchor: anchor, amount: amount, cropMargin: cropMargin, framing: framing)
+        return Frame(region: position.measuredBounds, translation: offset, outline: position.outline,
+                     subjectPoint: position.measuredPoint(framing.subject), destination: destination)
     }
 
-    private func correction(for frame: Keyframe, anchor: CGPoint, amount: CGFloat, cropMargin: CGFloat) -> CGVector {
-        let baseX = (anchor.x - frame.center.x) * amount
-        let baseY = (anchor.y - frame.center.y) * amount
+    private func correction(for frame: Keyframe, anchor: CGPoint, amount: CGFloat, cropMargin: CGFloat,
+                            framing: StabilizationFraming) -> CGVector {
+        let measured = frame.measuredPoint(framing.subject)
+        let smooth = CGPoint(x: measured.x + frame.center.x - frame.measuredCenter.x,
+                             y: measured.y + frame.center.y - frame.measuredCenter.y)
+        let baseX = framing.reframe((anchor.x - smooth.x) * amount, margin: cropMargin)
+        let baseY = framing.reframe((anchor.y - smooth.y) * amount, margin: cropMargin)
         // When zoom has left room in the needed direction, cancel the high-frequency residual too.
         func withinMargin(_ residual: CGFloat, base: CGFloat) -> CGFloat {
             guard cropMargin > 0 else { return 0 }
             let available = max(0, cropMargin - (residual < 0 ? -base : base))
             return min(available, abs(residual)) * (residual < 0 ? -1 : 1)
         }
-        let residualX = (frame.center.x - frame.measuredCenter.x) * amount
-        let residualY = (frame.center.y - frame.measuredCenter.y) * amount
+        let residualX = (smooth.x - measured.x) * amount
+        let residualY = (smooth.y - measured.y) * amount
         return CGVector(dx: baseX + withinMargin(residualX, base: baseX),
                         dy: baseY + withinMargin(residualY, base: baseY))
     }
@@ -141,15 +188,14 @@ struct TrackingPreview {
         )
         let observed = CGPoint(x: start.measuredCenter.x + (end.measuredCenter.x - start.measuredCenter.x) * fraction,
                                y: start.measuredCenter.y + (end.measuredCenter.y - start.measuredCenter.y) * fraction)
-        let outline: [CGPoint]?
-        if let a = start.outline, let b = end.outline, a.count == b.count {
-            outline = zip(a, b).map { first, last in
+        func interpolate(_ a: [CGPoint]?, _ b: [CGPoint]?) -> [CGPoint]? {
+            guard let a, let b, a.count == b.count else { return fraction < 0.5 ? a : b }
+            return zip(a, b).map { first, last in
                 CGPoint(x: first.x + (last.x - first.x) * fraction, y: first.y + (last.y - first.y) * fraction)
             }
-        } else {
-            outline = fraction < 0.5 ? start.outline : end.outline
         }
-        return Keyframe(time: time, center: center, size: size, observedCenter: observed, outline: outline)
+        return Keyframe(time: time, center: center, size: size, observedCenter: observed,
+                        outline: interpolate(start.outline, end.outline), corners: interpolate(start.corners, end.corners))
     }
 
     private static func smooth(_ input: [Keyframe]) throws -> [Keyframe] {
@@ -199,7 +245,7 @@ struct TrackingPreview {
             let edge = approachEdge / weight
             output.append(Keyframe(time: point.time, center: center, size: CGSize(width: width / weight, height: height / weight),
                                    approachSize: CGSize(width: edge, height: edge), observedCenter: point.center,
-                                   outline: point.outline))
+                                   outline: point.outline, corners: point.corners))
         }
 
         for index in output.indices {
