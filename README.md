@@ -2,6 +2,12 @@
 
 MotionStudio는 사진 앱과 파일 앱의 영상을 불러와 프레임을 확인하고, 지정한 영역을 추적해 데이터를 내보내는 iPadOS 17 이상용 네이티브 앱입니다. 영상은 기기 안에서 처리하며, 대상 기기는 iPad Pro 12.9 M1입니다.
 
+## V2 추적 엔진
+
+트래킹 패널의 **추적 엔진**에서 기존 Vision, OpenCV 고속, 고정밀 다중점, 평면 추적을 선택할 수 있습니다. 기존 Vision이 기본입니다. OpenCV 추적 결과에는 유효 특징점 수, 원본 픽셀 기준 재투영 오차, 회전·스케일 추정치가 표시됩니다. 변환된 네 꼭짓점은 추적 JSON에 포함됩니다.
+
+[업스트림 검토와 V2 범위](docs/V2-UPSTREAMS.md) · [오픈소스 고지](THIRD_PARTY_NOTICES.md)
+
 ## 사용법
 
 1. **열기 → 사진 앱에서 영상**으로 보관함의 영상을 선택하거나 **열기 → 파일 앱**에서 MOV 또는 MP4 파일을 선택합니다. 사진 앱에서는 시스템 선택기로 고른 영상의 현재 인코딩을 요청합니다. iCloud에만 있는 영상은 내려받는 데 시간이 걸릴 수 있습니다. 앱은 전달받은 영상의 임시 사본을 만들고 프레임 타임스탬프를 읽습니다.
@@ -24,14 +30,22 @@ MotionStudio는 사진 앱과 파일 앱의 영상을 불러와 프레임을 확
 macOS와 iOS 17 이상 iPad 시뮬레이터가 설치된 Xcode에서 실행합니다.
 
 ```bash
-brew install xcodegen
+brew install xcodegen cmake ninja
+scripts/build-opencv.sh iphoneos arm64
 xcodegen generate
 open MotionStudio.xcodeproj
 ```
 
-Xcode에서 `MotionStudio` 스킴과 iPad 시뮬레이터를 선택합니다. Run은 편집기를 실행하고 Test는 미디어 경로, 추적, 데이터 출력, 사진 앱용 영상 렌더링을 검사합니다.
+iPad 시뮬레이터를 사용하려면 먼저 `scripts/build-opencv.sh iphonesimulator "$(uname -m)"`을 실행하고, Xcode에서 `MotionStudio` 스킴과 iPad 시뮬레이터를 선택합니다. Run은 편집기를 실행하고 Test는 미디어 경로, 추적, 데이터 출력, 사진 앱용 영상 렌더링을 검사합니다.
 
-macOS에서는 `swift test`로 미디어와 출력 로직을 시뮬레이터 없이 검사할 수 있습니다. 짧은 합성 H.264 1080p30·4K30·4K60 픽스처는 소스 및 편집본의 표시 크기, 비트 심도, PTS를 비교합니다. 이 검사는 iPad 실기기의 지속 처리량과 발열 측정을 대신하지 않습니다.
+macOS에서는 다음과 같이 OpenCV 연동 테스트와 비교 보고서를 생성할 수 있습니다.
+
+```bash
+scripts/build-opencv.sh macosx "$(uname -m)"
+MOTIONSTUDIO_OPENCV_PREFIX="$PWD/build/opencv/macosx" \
+MOTIONSTUDIO_BENCHMARK_PATH="$PWD/build/host-benchmark.json" swift test
+```
+ 짧은 합성 H.264 1080p30·4K30·4K60 픽스처는 소스 및 편집본의 표시 크기, 비트 심도, PTS를 비교합니다. 이 검사는 iPad 실기기의 지속 처리량과 발열 측정을 대신하지 않습니다.
 
 GitHub Actions의 **Build iPadOS IPA**는 `main` push, `main` 대상 PR, 수동 실행을 지원합니다. 기본 실행은 macOS 공유 로직 테스트를 수행합니다. 수동 실행에서 `ipad_simulator`를 선택하면 iPad 시뮬레이터 테스트도 수행합니다. 실행의 Artifacts에서 **MotionStudio.ipa**를 내려받고 ZIP 안의 `MotionStudio.ipa`를 iPad에서 SideStore로 엽니다. SideStore에서 무료 Apple 계정으로 다시 서명한 후 설치합니다. CI는 인증서, 프로비저닝 프로파일, 특수 권한 없이 ARM64 앱을 패키징합니다.
 

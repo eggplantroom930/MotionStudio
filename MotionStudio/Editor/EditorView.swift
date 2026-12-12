@@ -230,6 +230,13 @@ struct EditorView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if model.clip != nil {
+                Picker("추적 엔진", selection: $model.trackingMode) {
+                    ForEach(TrackingMode.available) { mode in Text(mode.title).tag(mode) }
+                }
+                .disabled(model.isBusy)
+            }
+
             Button {
                 model.beginTracking()
             } label: {
@@ -382,6 +389,13 @@ struct EditorView: View {
                         detail("추적", "시작 프레임")
                     case .tracked:
                         detail("신뢰도", sample.confidence?.formatted(.percent.precision(.fractionLength(0))) ?? "미표기")
+                        if let motion = sample.motion {
+                            detail("재투영 오차", "\(motion.reprojectionErrorPixels.formatted(.number.precision(.fractionLength(2)))) px")
+                            detail("유효 특징점", "\(motion.inlierCount) / \(motion.candidateCount)")
+                            detail("원본 회전", "\(motion.rotationDegrees.formatted(.number.precision(.fractionLength(1))))°")
+                            detail("크기 변화", motion.scale.formatted(.percent.precision(.fractionLength(0))))
+                            if motion.reacquired { detail("추적", "템플릿 재탐색") }
+                        }
                     case .lost:
                         detail("추적", "피사체 놓침")
                     }

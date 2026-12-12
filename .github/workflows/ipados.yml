@@ -2,7 +2,7 @@ name: Build iPadOS IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/motionstudio-v2]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -22,11 +22,27 @@ concurrency:
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v5
+      - name: Resolve native build tools
+        id: native
+        run: |
+          xcodebuild -version
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
+          printf 'xcode=%s\n' "$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: build/opencv/iphoneos
+          key: opencv-iphoneos-arm64-${{ steps.native.outputs.xcode }}-${{ hashFiles('ThirdParty/opencv.version', 'scripts/build-opencv.sh') }}
+      - name: Build pinned OpenCV for ARM64 iPadOS
+        run: |
+          set -o pipefail
+          scripts/build-opencv.sh iphoneos arm64 | tee build-opencv-device.log
+          lipo -verify_arch arm64 build/opencv/iphoneos/lib/libopencv_video.a
       - name: Generate Xcode project
         run: |
           xcodebuild -version
@@ -50,11 +66,29 @@ jobs:
           path: build/MotionStudio.ipa
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/cache@v4
+        with:
+          path: build/opencv/macosx
+          key: opencv-macosx-${{ runner.arch }}-${{ steps.native.outputs.xcode }}-${{ hashFiles('ThirdParty/opencv.version', 'scripts/build-opencv.sh') }}
+      - name: Build pinned OpenCV for host tests
+        run: |
+          set -o pipefail
+          scripts/build-opencv.sh macosx "$(uname -m)" | tee build-opencv-host.log
       - name: Run shared media tests on macOS
         timeout-minutes: 5
         run: |
           set -o pipefail
+          export MOTIONSTUDIO_OPENCV_PREFIX="$PWD/build/opencv/macosx"
+          export MOTIONSTUDIO_BENCHMARK_PATH="$PWD/build/host-benchmark.json"
           swift test --scratch-path build/host | tee build-host-tests.log
+      - name: Upload tracking benchmark
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotionStudio-tracking-benchmark
+          path: build/host-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Find iPad simulator
         if: ${{ inputs.ipad_simulator }}
         id: simulator
@@ -88,6 +122,7 @@ jobs:
         timeout-minutes: 10
         run: |
           set -o pipefail
+          scripts/build-opencv.sh iphonesimulator "$(uname -m)"
           xcodebuild test -project MotionStudio.xcodeproj -scheme MotionStudio \
             -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
             -parallel-testing-enabled NO -derivedDataPath build/simulator \
@@ -101,6 +136,8 @@ jobs:
           name: MotionStudio-test-diagnostics
           path: |
             build-host-tests.log
+            build-opencv-device.log
+            build-opencv-host.log
             build-tests.log
             build/MotionStudioTests.xcresult
           if-no-files-found: ignore

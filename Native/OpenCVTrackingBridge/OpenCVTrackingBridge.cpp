@@ -1,0 +1,263 @@
+#include "OpenCVTrackingBridge.h"
+
+#include <opencv2/calib3d.hpp>
+#include <opencv2/features2d.hpp>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/video/tracking.hpp>
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <set>
+#include <vector>
+
+namespace {
+struct Settings {
+    int featureLimit;
+    int minimumInliers;
+    int pyramidLevels;
+    float backtrackLimit;
+    bool planar;
+    bool recover;
+};
+
+struct Match {
+    cv::Point2f anchor;
+    cv::Point2f position;
+};
+
+cv::Rect2f boundsOf(const std::vector<cv::Point2f>& points) {
+    cv::Point2f low = points.front();
+    cv::Point2f high = low;
+    for (const auto& point : points) {
+        low.x = std::min(low.x, point.x);
+        low.y = std::min(low.y, point.y);
+        high.x = std::max(high.x, point.x);
+        high.y = std::max(high.y, point.y);
+    }
+    return cv::Rect2f(low, high);
+}
+
+bool contains(const cv::Size& size, const cv::Point2f& point) {
+    return point.x >= 0 && point.x < size.width && point.y >= 0 && point.y < size.height;
+}
+
+cv::Mat regionMask(const cv::Size& size, const std::vector<cv::Point2f>& corners) {
+    std::vector<cv::Point> polygon;
+    for (const auto& point : corners) {
+        polygon.emplace_back(cvRound(point.x), cvRound(point.y));
+    }
+    cv::Mat mask = cv::Mat::zeros(size, CV_8U);
+    cv::fillConvexPoly(mask, polygon, cv::Scalar(255));
+    return mask;
+}
+}
+
+struct MSOpenCVTracker {
+    Settings settings;
+    cv::Rect2d selection;
+    cv::Mat previous;
+    cv::Mat transform;
+    cv::Ptr<cv::ORB> orb;
+    cv::Mat referenceDescriptors;
+    std::vector<cv::KeyPoint> referenceKeys;
+    std::vector<cv::Point2f> anchorCorners;
+    std::vector<cv::Point2f> corners;
+    std::vector<Match> support;
+
+    void replenish(const cv::Mat& gray) {
+        const int remaining = settings.featureLimit - static_cast<int>(support.size());
+        if (remaining < settings.minimumInliers) return;
+        cv::Mat mask = regionMask(gray.size(), corners);
+        const cv::Rect2f bounds = boundsOf(corners);
+        const int spacing = std::max(3, cvRound(std::min(bounds.width, bounds.height) / 18));
+        for (const auto& point : support) {
+            cv::circle(mask, point.position, spacing, cv::Scalar(0), cv::FILLED);
+        }
+        std::vector<cv::Point2f> found;
+        cv::goodFeaturesToTrack(gray, found, remaining, 0.008, spacing, mask);
+        std::vector<cv::Point2f> anchors;
+        if (!found.empty()) cv::perspectiveTransform(found, anchors, transform.inv());
+        for (size_t index = 0; index < found.size(); ++index) {
+            support.push_back({anchors[index], found[index]});
+        }
+    }
+
+    bool initialize(const cv::Mat& gray) {
+        const float left = selection.x * gray.cols;
+        const float top = selection.y * gray.rows;
+        const float right = (selection.x + selection.width) * gray.cols;
+        const float bottom = (selection.y + selection.height) * gray.rows;
+        anchorCorners = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
+        corners = anchorCorners;
+        transform = cv::Mat::eye(3, 3, CV_64F);
+        replenish(gray);
+        if (settings.recover) {
+            orb = cv::ORB::create(500, 1.2f, 8, 12, 0, 2, cv::ORB::HARRIS_SCORE, 23, 10);
+            orb->detectAndCompute(gray, regionMask(gray.size(), corners), referenceKeys, referenceDescriptors);
+        }
+        previous = gray;
+        return static_cast<int>(support.size()) >= settings.minimumInliers;
+    }
+
+    std::vector<Match> opticalFlow(const cv::Mat& gray) const {
+        if (support.empty()) return {};
+        std::vector<cv::Point2f> positions;
+        for (const auto& point : support) positions.push_back(point.position);
+        std::vector<cv::Point2f> forward, backward;
+        std::vector<uint8_t> status, reverseStatus;
+        std::vector<float> error;
+        const cv::Size window(21, 21);
+        cv::calcOpticalFlowPyrLK(previous, gray, positions, forward, status, error, window, settings.pyramidLevels);
+
+        std::vector<cv::Point2f> verified;
+        std::vector<size_t> indices;
+        for (size_t index = 0; index < forward.size(); ++index) {
+            if (status[index] && error[index] <= 32 && contains(gray.size(), forward[index])) {
+                verified.push_back(forward[index]);
+                indices.push_back(index);
+            }
+        }
+        if (verified.empty()) return {};
+        cv::calcOpticalFlowPyrLK(gray, previous, verified, backward, reverseStatus, error, window, settings.pyramidLevels);
+
+        std::vector<Match> matches;
+        for (size_t index = 0; index < verified.size(); ++index) {
+            const auto& original = support[indices[index]];
+            if (reverseStatus[index] && cv::norm(backward[index] - original.position) <= settings.backtrackLimit) {
+                matches.push_back({original.anchor, verified[index]});
+            }
+        }
+        return matches;
+    }
+
+    std::vector<Match> recoverMatches(const cv::Mat& gray) const {
+        if (referenceDescriptors.empty()) return {};
+        std::vector<cv::KeyPoint> keys;
+        cv::Mat descriptors;
+        orb->detectAndCompute(gray, cv::noArray(), keys, descriptors);
+        if (descriptors.rows < 2) return {};
+        std::vector<std::vector<cv::DMatch>> candidates;
+        cv::BFMatcher(cv::NORM_HAMMING).knnMatch(referenceDescriptors, descriptors, candidates, 2);
+
+        std::vector<Match> matches;
+        std::set<int> used;
+        for (const auto& pair : candidates) {
+            if (pair.size() == 2 && pair[0].distance < 0.72f * pair[1].distance && used.insert(pair[0].trainIdx).second) {
+                matches.push_back({referenceKeys[pair[0].queryIdx].pt, keys[pair[0].trainIdx].pt});
+            }
+        }
+        return matches;
+    }
+
+    bool solve(const std::vector<Match>& matches, const cv::Size& size, bool reacquired, MSOpenCVObservation& output) {
+        if (static_cast<int>(matches.size()) < settings.minimumInliers) return false;
+        std::vector<cv::Point2f> anchors, positions;
+        for (const auto& point : matches) {
+            anchors.push_back(point.anchor);
+            positions.push_back(point.position);
+        }
+        cv::Mat inliers;
+        cv::Mat nextTransform;
+        const double threshold = settings.planar ? 1.8 : 1.6;
+        if (settings.planar) {
+            nextTransform = cv::findHomography(anchors, positions, cv::RANSAC, threshold, inliers, 800, 0.995);
+        } else {
+            cv::Mat affine = cv::estimateAffinePartial2D(anchors, positions, inliers, cv::RANSAC, threshold, 800, 0.995, 15);
+            if (affine.empty()) return false;
+            nextTransform = cv::Mat::eye(3, 3, CV_64F);
+            affine.copyTo(nextTransform.rowRange(0, 2));
+        }
+        if (nextTransform.empty() || !cv::checkRange(nextTransform)) return false;
+        const int count = cv::countNonZero(inliers);
+        if (count < settings.minimumInliers || count * 2 < static_cast<int>(matches.size())) return false;
+
+        std::vector<cv::Point2f> nextCorners, projected;
+        cv::perspectiveTransform(anchorCorners, nextCorners, nextTransform);
+        cv::perspectiveTransform(anchors, projected, nextTransform);
+        if (!std::all_of(nextCorners.begin(), nextCorners.end(), [&](const auto& point) { return contains(size, point); })
+            || !cv::isContourConvex(nextCorners)) return false;
+        const double areaRatio = cv::contourArea(nextCorners) / cv::contourArea(anchorCorners);
+        if (areaRatio < 0.06 || areaRatio > 16) return false;
+
+        std::vector<cv::Point2f> covered;
+        std::vector<Match> nextSupport;
+        double squaredX = 0, squaredY = 0;
+        for (size_t index = 0; index < matches.size(); ++index) {
+            if (!inliers.ptr<uint8_t>()[index]) continue;
+            const auto error = projected[index] - positions[index];
+            squaredX += error.x * error.x;
+            squaredY += error.y * error.y;
+            covered.push_back(anchors[index]);
+            nextSupport.push_back(matches[index]);
+        }
+        std::vector<cv::Point2f> hull;
+        cv::convexHull(covered, hull);
+        if (cv::contourArea(hull) < cv::contourArea(anchorCorners) * 0.025) return false;
+
+        transform = nextTransform;
+        support = std::move(nextSupport);
+        corners = std::move(nextCorners);
+        const cv::Rect2f bounds = boundsOf(corners);
+        const auto edge = corners[1] - corners[0];
+        const auto normalized = [&](const cv::Point2f& point) {
+            return MSOpenCVPoint{static_cast<double>(point.x) / size.width, static_cast<double>(point.y) / size.height};
+        };
+        output = {
+            bounds.x / size.width, bounds.y / size.height, bounds.width / size.width, bounds.height / size.height,
+            normalized(corners[0]), normalized(corners[1]), normalized(corners[2]), normalized(corners[3]),
+            std::atan2(edge.y, edge.x) * 180.0 / CV_PI, cv::norm(edge) / cv::norm(anchorCorners[1] - anchorCorners[0]),
+            std::sqrt(squaredX / count), std::sqrt(squaredY / count),
+            static_cast<double>(count) / matches.size() / (1 + std::sqrt((squaredX + squaredY) / count) / 4),
+            count, static_cast<int32_t>(matches.size()), reacquired ? 1 : 0
+        };
+        return true;
+    }
+};
+
+MSOpenCVTracker* ms_cv_tracker_create(int32_t mode, double x, double y, double width, double height) {
+    if (!(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1.000001 && y + height <= 1.000001)) return nullptr;
+    try {
+        auto tracker = std::make_unique<MSOpenCVTracker>();
+        tracker->selection = {x, y, width, height};
+        switch (mode) {
+            case 0: tracker->settings = {64, 4, 2, 1.1f, false, false}; break;
+            case 1: tracker->settings = {160, 6, 3, 0.8f, false, true}; break;
+            case 2: tracker->settings = {220, 8, 3, 0.8f, true, true}; break;
+            default: return nullptr;
+        }
+        return tracker.release();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void ms_cv_tracker_destroy(MSOpenCVTracker* tracker) {
+    delete tracker;
+}
+
+int32_t ms_cv_tracker_step(MSOpenCVTracker* tracker, const uint8_t* bgra, int32_t width, int32_t height,
+                           size_t stride, MSOpenCVObservation* output) {
+    if (!tracker || !bgra || !output || width <= 0 || height <= 0 || stride < static_cast<size_t>(width) * 4) return -1;
+    *output = {};
+    try {
+        cv::Mat color(height, width, CV_8UC4, const_cast<uint8_t*>(bgra), stride);
+        cv::Mat gray;
+        cv::cvtColor(color, gray, cv::COLOR_BGRA2GRAY);
+        if (tracker->previous.empty()) return tracker->initialize(gray) ? 1 : 0;
+        if (gray.size() != tracker->previous.size()) return -1;
+        const bool accepted = tracker->solve(tracker->opticalFlow(gray), gray.size(), false, *output)
+            || (tracker->settings.recover && tracker->solve(tracker->recoverMatches(gray), gray.size(), true, *output));
+        if (!accepted) return 0;
+        if (static_cast<int>(tracker->support.size()) < tracker->settings.featureLimit / 2) {
+            tracker->replenish(gray);
+        }
+        tracker->previous = gray;
+        return 1;
+    } catch (...) {
+        return -1;
+    }
+}
+
+const char* ms_cv_version(void) {
+    return CV_VERSION;
+}

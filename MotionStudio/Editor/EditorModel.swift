@@ -20,6 +20,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var isImporting = false
     @Published private(set) var isPlaying = false
     @Published var isSubjectLockEnabled = true
+    @Published var trackingMode: TrackingMode = .vision
     @Published var subjectLockStrength = 1.0
     @Published var isApproachBalanceEnabled = false
     @Published var approachBalanceStrength = 1.0
@@ -223,6 +224,7 @@ final class EditorModel: ObservableObject {
     func beginTracking() {
         guard canSelect, let clip, let selection else { return }
         let start = frameIndex
+        let mode = trackingMode
         let prefix = correctingFrame == start ? result : nil
         progress = TrackingProgress(processed: 0, total: clip.frames.timestamps.count - start)
         status = "선택 영역을 분석하는 중입니다."
@@ -232,7 +234,7 @@ final class EditorModel: ObservableObject {
                 trackingTask = nil
             }
             do {
-                let tracked = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection) {
+                let tracked = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection, mode: mode) {
                     self.progress = $0
                 }
                 let next = prefix?.replacingSuffix(with: tracked) ?? tracked

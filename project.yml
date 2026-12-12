@@ -8,16 +8,32 @@ settings:
     TARGETED_DEVICE_FAMILY: "2"
     SUPPORTS_MACCATALYST: NO
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
-    MARKETING_VERSION: "0.5.1"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "8"
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MOTIONSTUDIO_OPENCV"
 targets:
   MotionStudio:
     type: application
     platform: iOS
-    sources: [MotionStudio]
+    sources:
+      - MotionStudio
+      - Native/OpenCVTrackingBridge
+      - path: ThirdParty/OpenCV-LICENSE.txt
+        buildPhase: resources
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.eggplantroom930.motionstudio
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+        SWIFT_OBJC_BRIDGING_HEADER: Native/OpenCVTrackingBridge/include/OpenCVTrackingBridge.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/build/opencv/$(PLATFORM_NAME)/include/opencv4"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/build/opencv/$(PLATFORM_NAME)/lib"
+        OTHER_LDFLAGS: "$(inherited) -lopencv_video -lopencv_calib3d -lopencv_features2d -lopencv_flann -lopencv_imgproc -lopencv_core -lc++ -lz"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: MotionStudio
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "편집한 사진과 동영상을 사진 앱에 저장합니다."
@@ -47,6 +63,8 @@ targets:
       - path: MotionStudioTests/Fixtures/main10-sdr.mp4
         buildPhase: resources
       - path: MotionStudioTests/Fixtures/main10-hlg.mp4
+        buildPhase: resources
+      - path: MotionStudioTests/Fixtures/opencv-motion.mp4
         buildPhase: resources
     dependencies:
       - target: MotionStudio

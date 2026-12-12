@@ -1,0 +1,96 @@
+#if MOTIONSTUDIO_OPENCV
+import AVFoundation
+import Darwin
+import XCTest
+@testable import MotionStudio
+
+final class OpenCVTrackingTests: XCTestCase {
+    private struct Measurement: Codable {
+        let engine: String
+        let expectedFrames: Int
+        let trackedFrames: Int
+        let lastTrackedFrame: Int?
+        let centerRMSPixels: Double?
+        let finalCenterErrorPixels: Double?
+        let rotationRMSDegrees: Double?
+        let scaleRMSPercent: Double?
+        let millisecondsPerProcessedFrame: Double
+    }
+
+    func testVisionAndOpenCVOnIdenticalMotion() async throws {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle(for: Self.self)
+        #endif
+        let url = try XCTUnwrap(bundle.url(forResource: "opencv-motion", withExtension: "mp4"))
+        let clip = try await MediaImport.open(url)
+        XCTAssertEqual(clip.frames.timestamps.count, 26)
+        let region = CGRect(x: 76.0 / 320, y: 50.0 / 208, width: 92.0 / 320, height: 76.0 / 208)
+        var measurements: [Measurement] = []
+
+        for mode in TrackingMode.allCases {
+            let start = DispatchTime.now()
+            let result = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: region, mode: mode) { _ in }
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
+            let metrics = measure(mode: mode, result: result, expected: clip.frames.timestamps.count - 1, elapsed: elapsed)
+            measurements.append(metrics)
+            print("MotionStudio tracking benchmark: \(metrics)")
+
+            if mode != .vision {
+                XCTAssertEqual(result.termination, .endOfClip, mode.title)
+                XCTAssertEqual(metrics.trackedFrames, metrics.expectedFrames, mode.title)
+                XCTAssertLessThan(try XCTUnwrap(metrics.centerRMSPixels), 3, mode.title)
+                XCTAssertLessThan(try XCTUnwrap(metrics.rotationRMSDegrees), 3, mode.title)
+                XCTAssertLessThan(try XCTUnwrap(metrics.scaleRMSPercent), 5, mode.title)
+                XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.map(MediaTimestamp.init))
+                XCTAssertTrue(result.samples.dropFirst().allSatisfy { $0.motion?.corners.count == 4 })
+            }
+        }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        struct Report: Encodable {
+            let fixture: String
+            let platform: String
+            let processPeakResidentBytes: Int64
+            let engines: [Measurement]
+        }
+        let report = try encoder.encode(Report(
+            fixture: "opencv-motion", platform: ProcessInfo.processInfo.operatingSystemVersionString,
+            processPeakResidentBytes: Int64(usage.ru_maxrss), engines: measurements
+        ))
+        if let path = ProcessInfo.processInfo.environment["MOTIONSTUDIO_BENCHMARK_PATH"] {
+            try report.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+    }
+
+    private func measure(mode: TrackingMode, result: TrackingResult, expected: Int, elapsed: Double) -> Measurement {
+        let tracked = result.samples.filter { $0.state == .tracked }
+        let positions = tracked.compactMap { sample -> Double? in
+            guard let rect = sample.bounds?.rect else { return nil }
+            let index = Double(sample.frameIndex)
+            return hypot(rect.midX - (122 + index * 1.35), rect.midY - (88 + index * 0.73))
+        }
+        let rotations = tracked.compactMap { sample in
+            sample.motion.map { $0.rotationDegrees - Double(sample.frameIndex) * 0.72 }
+        }
+        let scales = tracked.compactMap { sample in
+            sample.motion.map { ($0.scale - (1 + Double(sample.frameIndex) * 0.009)) * 100 }
+        }
+        return Measurement(
+            engine: mode.rawValue, expectedFrames: expected, trackedFrames: tracked.count,
+            lastTrackedFrame: tracked.last?.frameIndex, centerRMSPixels: rms(positions),
+            finalCenterErrorPixels: positions.last, rotationRMSDegrees: rms(rotations), scaleRMSPercent: rms(scales),
+            millisecondsPerProcessedFrame: elapsed / Double(result.samples.count)
+        )
+    }
+
+    private func rms(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        return sqrt(values.reduce(0) { $0 + $1 * $1 } / Double(values.count))
+    }
+}
+#endif

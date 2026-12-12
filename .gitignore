@@ -7,3 +7,4 @@ build-tests.log
 .build/
 .swiftpm/
 build-host-tests.log
+build-opencv-*.log

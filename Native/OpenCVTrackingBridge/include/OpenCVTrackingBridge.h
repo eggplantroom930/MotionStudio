@@ -1,0 +1,56 @@
+#ifndef MOTIONSTUDIO_OPENCV_TRACKING_BRIDGE_H
+#define MOTIONSTUDIO_OPENCV_TRACKING_BRIDGE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#if defined(__APPLE__)
+#include <CoreVideo/CoreVideo.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct MSOpenCVTracker MSOpenCVTracker;
+
+typedef struct {
+    double x;
+    double y;
+} MSOpenCVPoint;
+
+typedef struct {
+    double x;
+    double y;
+    double width;
+    double height;
+    MSOpenCVPoint top_left;
+    MSOpenCVPoint top_right;
+    MSOpenCVPoint bottom_right;
+    MSOpenCVPoint bottom_left;
+    double rotation_degrees;
+    double scale;
+    double error_x;
+    double error_y;
+    double confidence;
+    int32_t inliers;
+    int32_t candidates;
+    int32_t reacquired;
+} MSOpenCVObservation;
+
+// The seed and returned boxes use normalized coordinates with a top-left origin.
+MSOpenCVTracker *ms_cv_tracker_create(int32_t mode, double x, double y, double width, double height);
+void ms_cv_tracker_destroy(MSOpenCVTracker *tracker);
+// Frame memory is borrowed only for this call. The error fields use proxy pixels.
+// 1 is accepted, 0 is lost and -1 is an invalid argument or backend error.
+int32_t ms_cv_tracker_step(MSOpenCVTracker *tracker, const uint8_t *bgra, int32_t width, int32_t height,
+                           size_t stride, MSOpenCVObservation *observation);
+#if defined(__APPLE__)
+int32_t ms_cv_tracker_step_pixel_buffer(MSOpenCVTracker *tracker, CVPixelBufferRef frame,
+                                       MSOpenCVObservation *observation);
+#endif
+const char *ms_cv_version(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

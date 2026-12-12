@@ -16,6 +16,21 @@ struct PixelRect: Codable, Equatable {
     var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
 
+struct PixelPoint: Codable, Equatable {
+    let x: Double
+    let y: Double
+}
+
+struct TrackingMotion: Codable, Equatable {
+    let corners: [PixelPoint]
+    let reprojectionErrorPixels: Double
+    let inlierCount: Int
+    let candidateCount: Int
+    let rotationDegrees: Double
+    let scale: Double
+    let reacquired: Bool
+}
+
 struct TrackSample: Codable, Equatable {
     enum State: String, Codable { case seed, tracked, lost }
 
@@ -24,6 +39,17 @@ struct TrackSample: Codable, Equatable {
     let state: State
     let bounds: PixelRect?
     let confidence: Float?
+    let motion: TrackingMotion?
+
+    init(frameIndex: Int, presentationTime: MediaTimestamp, state: State, bounds: PixelRect?, confidence: Float?,
+         motion: TrackingMotion? = nil) {
+        self.frameIndex = frameIndex
+        self.presentationTime = presentationTime
+        self.state = state
+        self.bounds = bounds
+        self.confidence = confidence
+        self.motion = motion
+    }
 }
 
 struct TrackingResult: Codable, Equatable {

@@ -1,0 +1,95 @@
+import CoreVideo
+import CoreGraphics
+import Vision
+
+enum TrackingMode: String, CaseIterable, Identifiable {
+    case vision
+    case opticalFlowFast
+    case opticalFlowAccurate
+    case opticalFlowPlanar
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .vision: "기존 Vision"
+        case .opticalFlowFast: "OpenCV 고속"
+        case .opticalFlowAccurate: "OpenCV 고정밀 다중점"
+        case .opticalFlowPlanar: "OpenCV 평면"
+        }
+    }
+
+    static var available: [Self] {
+        #if MOTIONSTUDIO_OPENCV
+        allCases
+        #else
+        [.vision]
+        #endif
+    }
+
+    var analysisEdge: CGFloat {
+        switch self {
+        case .vision: 960
+        case .opticalFlowFast: 720
+        case .opticalFlowAccurate, .opticalFlowPlanar: 1440
+        }
+    }
+
+    func makeBackend(region: CGRect, geometry: VideoGeometry) throws -> any FrameTracking {
+        switch self {
+        case .vision:
+            return VisionFrameTracker(region: region)
+        case .opticalFlowFast, .opticalFlowAccurate, .opticalFlowPlanar:
+            #if MOTIONSTUDIO_OPENCV
+            return try OpenCVFrameTracker(mode: self, region: region, geometry: geometry)
+            #else
+            throw TrackingBackendError.unavailable
+            #endif
+        }
+    }
+}
+
+enum TrackingBackendError: LocalizedError {
+    case unavailable
+    case processingFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "이 빌드에서 선택한 추적 엔진을 사용할 수 없습니다."
+        case .processingFailed: "OpenCV에서 추적 프레임을 처리하지 못했습니다."
+        }
+    }
+}
+
+struct FrameObservation {
+    // Vision-style normalized bounds, with a bottom-left origin.
+    let bounds: CGRect?
+    let confidence: Float?
+    var motion: TrackingMotion?
+}
+
+protocol FrameTracking: AnyObject {
+    func observe(_ frame: CVPixelBuffer, seed: Bool) throws -> FrameObservation
+}
+
+private final class VisionFrameTracker: FrameTracking {
+    private let handler = VNSequenceRequestHandler()
+    private let request: VNTrackObjectRequest
+
+    init(region: CGRect) {
+        request = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: region))
+        request.trackingLevel = .accurate
+    }
+
+    func observe(_ frame: CVPixelBuffer, seed: Bool) throws -> FrameObservation {
+        try handler.perform([request], on: frame)
+        let current = request.results?.first as? VNDetectedObjectObservation
+        let confidence = current?.confidence
+        if let current, seed || (current.confidence >= TrackingEngine.minimumConfidence &&
+                                 !current.boundingBox.isEmpty && ViewportTransform.bounds.contains(current.boundingBox)) {
+            request.inputObservation = current
+            return FrameObservation(bounds: current.boundingBox, confidence: current.confidence)
+        }
+        return FrameObservation(bounds: nil, confidence: confidence?.isFinite == true ? confidence : nil)
+    }
+}
