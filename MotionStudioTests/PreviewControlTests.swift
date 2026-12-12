@@ -6,11 +6,15 @@ import XCTest
 
 final class PreviewControlTests: XCTestCase {
     func testAIMotionFitRejectsOutliersAndKeepsRotationAndScale() throws {
-        let ids = (0..<9).map { CGPoint(x: 20 + ($0 % 3) * 13, y: 40 + ($0 / 3) * 11) }
-        let samples = ids.enumerated().map { index, original in
-            let point = index < 7 ? CGPoint(x: original.x * 1.14 - original.y * 0.18 + 15,
-                                            y: original.x * 0.18 + original.y * 1.14 - 8) : CGPoint(x: 192, y: 188)
-            return AIMotionFit.Match(origin: original, observed: point, confidence: 0.95)
+        var samples: [AIMotionFit.Match] = []
+        for index in 0..<9 {
+            let x = CGFloat(20 + (index % 3) * 13)
+            let y = CGFloat(40 + (index / 3) * 11)
+            let original = CGPoint(x: x, y: y)
+            let movedX: CGFloat = x * 1.14 - y * 0.18 + 15
+            let movedY: CGFloat = x * 0.18 + y * 1.14 - 8
+            let point = index < 7 ? CGPoint(x: movedX, y: movedY) : CGPoint(x: 192, y: 188)
+            samples.append(.init(origin: original, observed: point, confidence: 0.95))
         }
         let fitted = try XCTUnwrap(AIMotionFit.fit(samples))
         XCTAssertEqual(fitted.inliers, 7)

@@ -298,6 +298,7 @@ struct EditorView: View {
                 ForEach(VideoPhotoExport.Container.allCases) { container in
                     Button(container.rawValue.uppercased()) { exportEdited(to: .files, container: container) }
                 }
+                Button("PNG 무손실 프레임 · Rec.709", action: model.deliverPNGFrames)
             }
             if !model.cuts.isEmpty {
                 Menu("전체 타임라인 저장") {
@@ -321,6 +322,12 @@ struct EditorView: View {
                 Label("원본 파일 그대로 복사", systemImage: "document.on.document")
             }
             if model.clip != nil {
+                Picker("출력 해상도", selection: $model.exportResolution) {
+                    ForEach(VideoPhotoExport.Resolution.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("출력 프레임레이트", selection: $model.exportCadence) {
+                    ForEach(VideoPhotoExport.Cadence.allCases) { Text($0.label).tag($0) }
+                }
                 Menu("Rec.709 호환 저장") {
                     Button("사진 앱 · MOV") { confirmRec709(to: .photos, container: .mov) }
                     Button("파일 앱 · MOV") { confirmRec709(to: .files, container: .mov) }
@@ -382,7 +389,7 @@ struct EditorView: View {
                 HStack {
                     if let progress = model.movieProgress {
                         ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
-                            Text("컷 내보내기 · \(progress.processed) / \(progress.total) 완료")
+                            Text("내보내기 · \(progress.processed) / \(progress.total) 완료")
                         }
                     } else {
                         ProgressView("내보내는 중")

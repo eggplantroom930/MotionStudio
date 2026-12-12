@@ -4,6 +4,32 @@ import XCTest
 @testable import MotionStudio
 
 final class MediaIntegrationTests: XCTestCase {
+    func testExplicitResolutionAndCadenceProduceSelectedRasterAndConstantPTS() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "uneven-pts"))
+        let output = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let look = VideoPhotoExport.Appearance(plates: nil, cover: .mosaic, resolution: .hd, cadence: .fps25)
+        try await VideoPhotoExport.render(clip: clip, appearance: look, colorPolicy: .rec709, to: output)
+        let movie = try await MediaImport.open(output)
+        XCTAssertEqual(movie.geometry.displaySize, CGSize(width: 1920, height: 1080))
+        XCTAssertTrue(zip(movie.frames.timestamps, movie.frames.timestamps.dropFirst()).allSatisfy {
+            CMTimeSubtract($0.1, $0.0) == CMTime(value: 1, timescale: 25)
+        })
+    }
+
+    func testPNGSequenceVerifiesRenderedRGBAndOriginalTimestamps() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "uneven-pts"))
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await PNGFrameExport.render(clip: clip, appearance: .init(plates: nil, cover: .mosaic), trim: ClipTrim(first: 1, last: 2),
+                                        colorPolicy: .rec709, to: directory) { _ in }
+        let manifest = try JSONDecoder().decode([PNGFrameExport.Frame].self, from: Data(contentsOf: directory.appending(path: "timestamps.json")))
+        XCTAssertEqual(manifest.map(\.sourceTime), clip.frames.timestamps[1...2].map(MediaTimestamp.init))
+        XCTAssertEqual(manifest.map { $0.editedTime.time }, [0, 2].map { CMTime(value: $0, timescale: 30) })
+        XCTAssertTrue(manifest.allSatisfy { FileManager.default.fileExists(atPath: directory.appending(path: $0.file).path) })
+    }
+
     func testSequenceOrderingRippleAndCopyKeepSourceOwnershipAndDurations() throws {
         let source = UUID()
         let range = ClipTrim(first: 2, last: 8)

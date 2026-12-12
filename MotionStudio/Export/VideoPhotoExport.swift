@@ -3,6 +3,26 @@ import CoreImage
 import CoreVideo
 
 enum VideoPhotoExport {
+    enum Resolution: String, CaseIterable, Identifiable {
+        case source = "원본", hd = "1920 × 1080", uhd = "3840 × 2160", sixK = "6000 × 4000"
+        var id: Self { self }
+        var size: CGSize? {
+            switch self {
+            case .source: nil
+            case .hd: CGSize(width: 1920, height: 1080)
+            case .uhd: CGSize(width: 3840, height: 2160)
+            case .sixK: CGSize(width: 6000, height: 4000)
+            }
+        }
+    }
+
+    enum Cadence: Int, CaseIterable, Identifiable {
+        case source = 0, fps24 = 24, fps25 = 25, fps30 = 30, fps50 = 50, fps60 = 60
+        var id: Self { self }
+        var label: String { self == .source ? "원본 프레임 간격" : "\(rawValue) fps" }
+        var frameDuration: CMTime? { self == .source ? nil : CMTime(value: 1, timescale: CMTimeScale(rawValue)) }
+    }
+
     enum Container: String, CaseIterable, Identifiable {
         case mov, mp4
         var id: Self { self }
@@ -84,6 +104,8 @@ enum VideoPhotoExport {
         var cameraStrength: Double = 1
         var cinematicPlan: CinematicPlan?
         var cinematicZoomLimit: CGFloat = CinematicPlan.defaultLimit
+        var resolution: Resolution = .source
+        var cadence: Cadence = .source
 
         var viewport: StabilizationViewport {
             .init(zoom: zoom, edges: edges)
@@ -96,6 +118,7 @@ enum VideoPhotoExport {
     ) -> AVMutableVideoComposition {
         let frames = clip.frames
         let viewport = appearance.viewport
+        let targetSize = preview ? nil : appearance.resolution.size
         let composition = AVMutableVideoComposition(asset: timedAsset ?? clip.asset) { request in
             let time = retiming?.sourceTime(at: request.compositionTime) ?? request.compositionTime
             guard time.isNumeric else {
@@ -110,7 +133,7 @@ enum VideoPhotoExport {
             if let plan = appearance.cinematicPlan {
                 let transform = plan.transform(at: time, zoomLimit: appearance.cinematicZoomLimit)
                 let result = renderSourceViewport(masked, transform: transform)
-                request.finish(with: result, context: nil)
+                request.finish(with: sized(result, to: targetSize), context: nil)
                 return
             }
             let lock = appearance.tracking?.frame(at: time, strength: appearance.lockStrength,
@@ -119,10 +142,13 @@ enum VideoPhotoExport {
             let offset = appearance.cameraMotion?.translation(at: time, strength: appearance.cameraStrength,
                                                               margin: viewport.cropMargin, framing: appearance.framing) ?? lock
             let output = renderViewport(masked, transform: viewport.transform(translation: offset), edges: viewport.edges)
-            request.finish(with: output, context: nil)
+            request.finish(with: sized(output, to: targetSize), context: nil)
         }
-        composition.renderSize = clip.geometry.displaySize
-        composition.sourceTrackIDForFrameTiming = timingTrack ?? clip.track.trackID
+        composition.renderSize = targetSize ?? clip.geometry.displaySize
+        if !preview, let duration = appearance.cadence.frameDuration {
+            composition.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+            composition.frameDuration = duration
+        } else { composition.sourceTrackIDForFrameTiming = timingTrack ?? clip.track.trackID }
         if preview {
             let edge = previewQuality.edge(for: composition.renderSize, automatic: 960)
             composition.renderScale = Float(min(1, edge / max(composition.renderSize.width, composition.renderSize.height)))
@@ -141,6 +167,16 @@ enum VideoPhotoExport {
         return image.transformed(by: transform.coreImageTransform(in: extent)).cropped(to: extent)
     }
 
+    private static func sized(_ image: CIImage, to size: CGSize?) -> CIImage {
+        guard let size, size != image.extent.size else { return image }
+        let extent = image.extent
+        let scale = max(size.width / extent.width, size.height / extent.height)
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let translation = CGAffineTransform(translationX: size.width / 2 - scaled.extent.midX,
+                                            y: size.height / 2 - scaled.extent.midY)
+        return scaled.transformed(by: translation).cropped(to: CGRect(origin: .zero, size: size))
+    }
+
     static func render(
         clip: VideoClip, appearance: Appearance, colorPolicy: ColorPolicy = .original,
         container: Container = .mov, trim: ClipTrim? = nil, to destination: URL
@@ -152,7 +188,8 @@ enum VideoPhotoExport {
         let retiming = try await SpeedRetiming.make(clip: clip, appearance: appearance)
         let timed = try await retiming?.composition(for: clip)
         let exportAsset: AVAsset = timed.map { $0.asset as AVAsset } ?? clip.asset
-        let preset = max(clip.metadata.displayWidth, clip.metadata.displayHeight) > 4096
+        let outputSize = appearance.resolution.size ?? clip.geometry.displaySize
+        let preset = max(outputSize.width, outputSize.height) > 4096
             ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
         guard let exporter = AVAssetExportSession(asset: exportAsset, presetName: preset),
               exporter.supportedFileTypes.contains(container.fileType) else {
@@ -180,7 +217,8 @@ enum VideoPhotoExport {
         }
         try Task.checkCancellation()
         guard exporter.status == .completed else { throw exporter.error ?? ExportError.failed }
-        try await verify(destination, against: clip, color: color, retiming: retiming, trim: trim)
+        try await verify(destination, against: clip, color: color, retiming: retiming, trim: trim,
+                         size: outputSize, cadence: appearance.cadence)
     }
 
     static func renderViewport(_ image: CIImage, transform: ViewportTransform, edges: StabilizationEdges) -> CIImage {
@@ -204,7 +242,8 @@ enum VideoPhotoExport {
         return foreground.composited(over: background).cropped(to: extent)
     }
 
-    private static func verify(_ url: URL, against clip: VideoClip, color: ColorTags, retiming: SpeedRetiming?, trim: ClipTrim?) async throws {
+    private static func verify(_ url: URL, against clip: VideoClip, color: ColorTags, retiming: SpeedRetiming?, trim: ClipTrim?,
+                               size expectedSize: CGSize, cadence: Cadence) async throws {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw ExportError.formatChanged
@@ -225,7 +264,7 @@ enum VideoPhotoExport {
             }
             expectsAudio = intersectsAudio
         } else { expectsAudio = clip.metadata.hasAudio }
-        guard outputSize == clip.geometry.displaySize, !expectsAudio || hasAudio, clip.metadata.hasAudio || !hasAudio else {
+        guard outputSize == expectedSize, !expectsAudio || hasAudio, clip.metadata.hasAudio || !hasAudio else {
             throw ExportError.formatChanged
         }
         let outputFormats = try await track.load(.formatDescriptions).map(VideoFormat.init)
@@ -237,6 +276,18 @@ enum VideoPhotoExport {
             throw ExportError.colorChanged(expected: "8-bit \(color.summary)", actual: actual.isEmpty ? "미표기" : actual)
         }
         let output = try FrameIndex.read(asset: asset, track: track, range: range).timestamps
+        if let frameDuration = cadence.frameDuration {
+            let selected = (trim ?? .entire(clip.frames)).timeRange(in: clip)
+            let begin = retiming?.targetTime(at: selected.start) ?? selected.start
+            let end = retiming?.targetTime(at: selected.end) ?? selected.end
+            let selectedSeconds = CMTimeSubtract(end, begin).seconds
+            let tolerance = frameDuration.seconds / 2
+            guard abs(Double(output.count) * frameDuration.seconds - selectedSeconds) <= frameDuration.seconds * 1.05,
+                  zip(output, output.dropFirst()).allSatisfy({ pair in
+                      abs(CMTimeSubtract(pair.1, pair.0).seconds - frameDuration.seconds) <= max(0.00005, tolerance * 0.05)
+                  }) else { throw ExportError.timelineChanged }
+            return
+        }
         let frames = clip.frames.timestamps
         let keptFrames = trim.map { frames[$0.indices(in: clip.frames)] } ?? frames[...]
         let source = keptFrames.map { retiming?.targetTime(at: $0) ?? $0 }

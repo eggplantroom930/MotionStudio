@@ -130,10 +130,11 @@ struct SequenceTimelineView: View {
                     ruler(width: width, seconds: projectSeconds)
                     LazyHStack(spacing: 0) {
                         ForEach(sequence.placements) { placement in
-                            gap(placement.cut.gapBefore?.time.seconds ?? 0)
+                            let duration = placement.cut.gapBefore?.time.seconds ?? 0
+                            gap(duration, startingAt: placement.start.seconds - duration)
                             clip(placement)
                         }
-                        gap(sequence.tailGap?.time.seconds ?? 0)
+                        gap(sequence.tailGap?.time.seconds ?? 0, startingAt: sequence.placements.last?.end.seconds ?? 0)
                         endDrop
                     }
                     .frame(height: 62)
@@ -156,31 +157,33 @@ struct SequenceTimelineView: View {
     private func ruler(width: Double, seconds: Double) -> some View {
         let rate = pointsPerSecond
         let step = [0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120].first { $0 * rate >= 67 } ?? 120
-        return Canvas { context, size in
-            for index in 0...max(1, Int(seconds / step) + 1) {
-                let time = Double(index) * step
-                let x = time * rate
-                var tick = Path()
-                tick.move(to: CGPoint(x: x, y: 14))
-                tick.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(tick, with: .color(.secondary), lineWidth: 1)
-                context.draw(Text(timecode(time)).font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary),
-                             at: CGPoint(x: x + 3, y: 2), anchor: .topLeading)
+        return LazyHStack(spacing: 0) {
+            ForEach(0...max(1, Int(seconds / step)), id: \.self) { index in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(timecode(Double(index) * step)).font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
+                    Rectangle().fill(.secondary).frame(width: 1, height: 7)
+                }
+                .frame(width: step * rate, alignment: .leading)
             }
         }
-        .frame(width: width, height: 23)
+        .frame(width: width, height: 23, alignment: .leading).clipped()
         .contentShape(Rectangle())
         .onTapGesture { location in model.seekTimeline(to: CMTime(seconds: location.x / rate, preferredTimescale: 600_000)) }
         .accessibilityLabel("시간 눈금")
     }
 
     @ViewBuilder
-    private func gap(_ duration: Double) -> some View {
+    private func gap(_ duration: Double, startingAt start: Double) -> some View {
         if duration > 0 {
             VStack(spacing: 2) {
                 RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.27)).frame(height: 42)
                 RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.17)).frame(height: 18)
-            }.frame(width: duration * pointsPerSecond)
+            }
+            .frame(width: duration * pointsPerSecond)
+            .contentShape(Rectangle())
+            .onTapGesture { point in
+                model.seekTimeline(to: CMTime(seconds: start + point.x / pointsPerSecond, preferredTimescale: 600_000))
+            }
         }
     }
 

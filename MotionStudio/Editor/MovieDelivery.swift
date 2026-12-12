@@ -8,11 +8,13 @@ final class MovieDelivery: Identifiable {
     let urls: [URL]
     private let source: MediaImport.StagedVideo?
     private let temporaryDirectory: URL?
+    let isFrameSequence: Bool
 
     init(source: MediaImport.StagedVideo) {
         self.source = source
         urls = [source.url]
         temporaryDirectory = nil
+        isFrameSequence = false
     }
 
     init(sourceName: String, container: VideoPhotoExport.Container, cutNumbers: [Int?] = [nil]) throws {
@@ -25,6 +27,17 @@ final class MovieDelivery: Identifiable {
         }
         source = nil
         temporaryDirectory = directory
+        isFrameSequence = false
+    }
+
+    init(framesFor sourceName: String) throws {
+        let directory = URL.temporaryDirectory.appending(path: id.uuidString, directoryHint: .isDirectory)
+        let folder = directory.appending(path: String((sourceName as NSString).deletingPathExtension.prefix(48)) + "-PNG", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        urls = [folder]
+        source = nil
+        temporaryDirectory = directory
+        isFrameSequence = true
     }
 
     deinit {

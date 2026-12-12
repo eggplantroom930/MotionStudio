@@ -53,6 +53,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var playheadGap: CMTime?
     @Published private(set) var isSequencePlaying = false
     @Published var previewQuality = PreviewFrame.Quality.auto { didSet { refreshPlateCover() } }
+    @Published var exportResolution = VideoPhotoExport.Resolution.source
+    @Published var exportCadence = VideoPhotoExport.Cadence.source
     @Published private var timelineUndo: [CutRevision] = []
     @Published private var timelineRedo: [CutRevision] = []
     @Published private(set) var isOpeningCut = false
@@ -172,10 +174,11 @@ final class EditorModel: ObservableObject {
     }
     var hasMovieEdits: Bool {
         trim != nil || activeCinematicPlan != nil || plateMasks?.hasDetections == true || previewZoom != 1 || effectiveSpeedStrength > 0
+            || exportResolution != .source || exportCadence != .source
             || (trackingPreview != nil && effectiveLockStrength > 0) || (activeCameraMotion != nil && cameraStrength > 0)
     }
     var canStreamCopyTimeline: Bool {
-        guard timelineEnabled, !cuts.isEmpty, previewZoom == 1 else { return false }
+        guard timelineEnabled, !cuts.isEmpty, previewZoom == 1, exportResolution == .source, exportCadence == .source else { return false }
         return recordedCuts.allSatisfy { cut in
             let look = cut.sourceID == currentSourceID ? currentLook : sourceLooks[TimelineSource.key(cut.sourceID)]
             return !(cut.cinematic.enabled && cut.cinematic.edit != nil)
@@ -773,8 +776,11 @@ final class EditorModel: ObservableObject {
     var timelinePlayhead: CMTime {
         if let playheadGap { return playheadGap }
         guard let time = currentTime else { return .zero }
-        guard let entry = editSequence.placements.first(where: { $0.id == activeCutID }),
-              let clip else { return CMTimeSubtract(time, clip?.frames.timestamps.first ?? .zero) }
+        guard let clip else { return .zero }
+        guard let entry = editSequence.placements.first(where: { $0.id == activeCutID }) else {
+            let start = activeTrim?.timeRange(in: clip).start ?? clip.frames.timestamps[0]
+            return max(.zero, CMTimeSubtract(time, start))
+        }
         let trimStart = entry.cut.trim.timeRange(in: clip).start
         return CMTimeAdd(entry.start, min(entry.duration, max(.zero, CMTimeSubtract(time, trimStart))))
     }
@@ -783,7 +789,8 @@ final class EditorModel: ObservableObject {
         guard !isBusy, time.isNumeric, let clip else { return }
         pause()
         if !timelineEnabled {
-            seek(to: clip.frames.index(atOrBefore: CMTimeAdd(time, clip.frames.timestamps[0])))
+            let start = activeTrim?.timeRange(in: clip).start ?? clip.frames.timestamps[0]
+            seek(to: clip.frames.index(atOrBefore: CMTimeAdd(time, start)))
             return
         }
         guard let placement = editSequence.placements.first(where: { time >= $0.start && time < $0.end }) else {
@@ -1136,7 +1143,7 @@ final class EditorModel: ObservableObject {
     }
 
     func analyzeCinematic() {
-        guard let clip, !isBusy, cinematicSelectionDraft == nil, canAnalyzeCinematicTarget else { return }
+        guard let clip, hasTimelineSelection, playheadGap == nil, !isBusy, cinematicSelectionDraft == nil, canAnalyzeCinematicTarget else { return }
         pause()
         let kept = keptFrames
         let manualTarget = cinematicTarget
@@ -1386,7 +1393,7 @@ final class EditorModel: ObservableObject {
         to destination: MovieDestination, original: Bool, container: VideoPhotoExport.Container = .mov,
         colorPolicy: VideoPhotoExport.ColorPolicy = .original, allCuts: Bool = false
     ) {
-        guard let clip, !isBusy, !allCuts || (!cuts.isEmpty && !original) else { return }
+        guard let clip, !isBusy, original || hasTimelineSelection, !allCuts || (!cuts.isEmpty && !original) else { return }
         pause()
         if original, destination == .files {
             movieDelivery = MovieDelivery(source: clip.source)
@@ -1461,7 +1468,7 @@ final class EditorModel: ObservableObject {
         .init(plates: plateMasks, cover: plateCover, tracking: playbackSubject,
               lockStrength: effectiveLockStrength, zoom: previewZoom, speedStrength: effectiveSpeedStrength,
               edges: stabilizationEdges, framing: framing, cameraMotion: activeCameraMotion, cameraStrength: cameraStrength,
-              cinematicPlan: activeCinematicPlan, cinematicZoomLimit: cinematicZoomLimit)
+              cinematicPlan: activeCinematicPlan, cinematicZoomLimit: cinematicZoomLimit, resolution: exportResolution, cadence: exportCadence)
     }
 
     private func clipForExport(_ cut: CutSegment) async throws -> VideoClip {
@@ -1526,6 +1533,29 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    func deliverPNGFrames() {
+        guard !isBusy, hasTimelineSelection, let clip else { return }
+        pause()
+        var appearance = movieAppearance
+        appearance.cadence = .source
+        let currentTrim = trim
+        let total = keptFrames.count
+        isSavingMovie = true
+        movieProgress = TrackingProgress(processed: 0, total: total)
+        saveTask = Task {
+            defer { isSavingMovie = false; movieProgress = nil; saveTask = nil }
+            do {
+                let delivery = try MovieDelivery(framesFor: clip.metadata.fileName)
+                try await PNGFrameExport.render(clip: clip, appearance: appearance, trim: currentTrim,
+                                                colorPolicy: .rec709, to: delivery.urls[0]) { self.movieProgress = $0 }
+                try Task.checkCancellation()
+                movieDelivery = delivery
+                status = "프레임 폴더를 저장할 위치를 선택하세요."
+            } catch is CancellationError { status = "PNG 저장을 취소했습니다." }
+            catch { showError(error) }
+        }
+    }
+
     private struct CutExportError: LocalizedError {
         let number: Int
         let reason: String
@@ -1537,7 +1567,8 @@ final class EditorModel: ObservableObject {
         let cinematic = cut.cinematic.enabled ? cut.cinematic.edit : nil
         let look = cut.sourceID == currentSourceID ? currentLook : sourceLooks[TimelineSource.key(cut.sourceID)] ?? .init()
         var appearance = VideoPhotoExport.Appearance(plates: look.masks, cover: base.cover, zoom: base.zoom,
-                                                     edges: base.edges, framing: look.framing, cameraStrength: base.cameraStrength)
+                                                     edges: base.edges, framing: look.framing, cameraStrength: base.cameraStrength,
+                                                     resolution: base.resolution, cadence: base.cadence)
         appearance.cinematicPlan = cinematic?.plan
         appearance.cinematicZoomLimit = cut.cinematic.zoomLimit
         appearance.cameraMotion = cinematic == nil && look.cameraEnabled ? look.camera : nil
@@ -1555,7 +1586,8 @@ final class EditorModel: ObservableObject {
     func finishMovieDelivery(saved: Bool) {
         guard let delivery = movieDelivery else { return }
         movieDelivery = nil
-        status = saved ? "파일 앱에 영상 \(delivery.urls.count)개를 저장했습니다." : "파일 저장을 취소했습니다."
+        status = saved ? (delivery.isFrameSequence ? "PNG 프레임을 저장했습니다." : "파일 앱에 영상 \(delivery.urls.count)개를 저장했습니다.")
+            : "파일 저장을 취소했습니다."
     }
 
     func cancelMovieSave() {
