@@ -22,7 +22,7 @@ jobs:
             upstream: https://github.com/facebookresearch/co-tracker.git
             commit: 82e02e8029753ad4ef13cf06be7f4fc5facdda4d
             checkpoint: https://huggingface.co/facebook/cotracker3/resolve/main/scaled_offline.pth
-            hash: ''
+            hash: 2670d4562ed69326dda775a26e54883925cd11b6fc9b24cb7aa9f8078bce7834
           - engine: tapir
             upstream: https://github.com/google-deepmind/tapnet.git
             commit: ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b

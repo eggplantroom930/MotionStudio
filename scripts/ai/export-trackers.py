@@ -16,6 +16,7 @@ import onnxruntime as ort
 import torch
 from torch import nn
 from torch.onnx import symbolic_helper
+from torch.onnx.symbolic_opset11 import squeeze as export_scalar_squeeze
 
 FRAMES = 16
 EDGE = 256
@@ -31,6 +32,22 @@ def grid_sample(graph, source, grid, interpolation, padding, align_corners):
                     mode_s=("linear", "nearest", "cubic")[interpolation],
                     padding_mode_s=("zeros", "border", "reflection")[padding],
                     align_corners_i=int(align_corners))
+
+
+def squeeze(graph, source, axes=None):
+    if axes is not None and axes.node().kind() == "onnx::Constant":
+        value = symbolic_helper._node_get(axes.node(), "value")
+        if isinstance(value, torch.Tensor) and value.ndim == 1:
+            return graph.op("Squeeze", source, axes)
+    return export_scalar_squeeze(graph, source, axes)
+
+
+def ordered_queries(graph, count, *unused):
+    # TAPIR permutes then unpermutes independent queries. A single fixed query
+    # batch needs no random permutation at inference time.
+    zero = graph.op("Constant", value_t=torch.tensor(0, dtype=torch.int64))
+    one = graph.op("Constant", value_t=torch.tensor(1, dtype=torch.int64))
+    return graph.op("Range", zero, count, one)
 
 
 class CoTracker(nn.Module):
@@ -132,6 +149,8 @@ def main():
     torch.manual_seed(24)
     sys.path.insert(0, str(args.upstream.resolve()))
     torch.onnx.register_custom_op_symbolic("aten::grid_sampler", grid_sample, OPSET)
+    torch.onnx.register_custom_op_symbolic("aten::squeeze", squeeze, OPSET)
+    torch.onnx.register_custom_op_symbolic("aten::randperm", ordered_queries, OPSET)
     model = (CoTracker if args.engine == "cotracker3" else TAPIR)(args.weights).eval()
     video, queries, _ = fixture()
     args.out.mkdir(parents=True, exist_ok=True)
