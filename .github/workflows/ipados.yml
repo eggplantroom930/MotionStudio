@@ -7,6 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      runner_image:
+        description: macOS runner image for a manual build
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
       with_ai:
         description: Package CoTracker3 and TAPIR for noncommercial use
         type: boolean
@@ -28,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ inputs.direct_ipa && '-delivery' || '' }}
+  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ inputs.direct_ipa && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -39,7 +44,7 @@ jobs:
   build:
     needs: tracking-models
     if: ${{ always() && !cancelled() && (needs.tracking-models.result == 'success' || needs.tracking-models.result == 'skipped') }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner_image || 'macos-26' }}
     timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
