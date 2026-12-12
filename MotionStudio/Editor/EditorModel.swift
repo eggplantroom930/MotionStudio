@@ -961,9 +961,15 @@ final class EditorModel: ObservableObject {
         guard !isBusy, hasTimelineSelection, cinematicSelectionDraft == nil else { return }
         guard timelineEnabled else { togglePlayback(); return }
         isSequencePlaying = true
-        if let gap = playheadGap, let next = editSequence.placements.first(where: { $0.start >= gap }) {
+        guard let gap = playheadGap else { togglePlayback(); return }
+        let sequence = editSequence
+        if let next = sequence.placements.first(where: { $0.start >= gap }) {
             playGap(from: gap, until: next.start, then: next.cut)
-        } else { togglePlayback() }
+        } else if gap < sequence.duration {
+            playGap(from: gap, until: sequence.duration, then: nil)
+        } else if let first = sequence.placements.first {
+            playGap(from: .zero, until: first.start, then: first.cut)
+        } else { isSequencePlaying = false }
     }
 
     private func finishPlaybackRange() {

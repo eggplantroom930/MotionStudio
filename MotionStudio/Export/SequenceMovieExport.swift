@@ -11,13 +11,12 @@ enum SequenceMovieExport {
     }
 
     enum AssemblyError: LocalizedError {
-        case incompatible, verification, noVideo, cancelled
+        case incompatible, verification, noVideo
         var errorDescription: String? {
             switch self {
             case .incompatible: "이 타임라인을 스트림 복사하려면 컷들의 해상도, 코덱, 방향과 색 형식이 같아야 합니다. 호환 편집본 또는 개별 컷 저장을 선택하세요."
             case .verification: "전체 영상의 프레임 시각 또는 오디오 구성이 달라져 저장을 중단했습니다."
             case .noVideo: "타임라인에 저장할 영상이 없습니다."
-            case .cancelled: "전체 영상 저장을 취소했습니다."
             }
         }
     }
