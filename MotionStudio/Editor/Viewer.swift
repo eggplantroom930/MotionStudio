@@ -47,12 +47,13 @@ struct Viewer: View {
                         let saved = model.cinematicTarget.flatMap { $0.frameIndex == model.frameIndex ? $0.selection : nil }
                         let selected = dragSelection ?? (cinematicTools && !picking ? saved : editableSelection)
                         let region = (selected?.bounds ?? trackingFrame?.region).map(transform.visibleRegion)
-                        let outline = (selected?.trackingOutline ?? trackingFrame?.outline)?.map(transform.visiblePoint(for:))
+                        let outline = (selected == nil ? trackingFrame?.outline : selected?.trackingOutline)?.map(transform.visiblePoint(for:))
                         FrameViewportView(image: frame, transform: transform, edges: viewport.edges)
 
                         if let region {
-                            RegionOutline(region: region, outline: outline, size: size, isSelection: selected != nil,
-                                          vertexHandles: selected?.shape.editsVertices == true && (!cinematicTools || picking))
+                            RegionOutline(region: region, outline: outline, size: size,
+                                          isSelection: selected != nil && (!cinematicTools || picking),
+                                          vertexHandles: selected?.shape.editsVertices == true)
                         }
                         if cinematic == nil && camera == nil && (model.pointPicker != nil || model.framing.placement != .original) {
                             if let subject = trackingFrame?.subjectPoint {

@@ -1,3 +1,4 @@
+import CoreMedia
 import SwiftUI
 
 @MainActor
@@ -49,7 +50,7 @@ struct TrimControls: View {
             Button { model.seek(to: model.frame(at: boundary)) } label: {
                 Label(title(boundary), systemImage: isStart ? "arrow.left.to.line" : "arrow.right.to.line")
             }
-            .accessibilityLabel("\(title(boundary))으로 이동")
+            .accessibilityLabel("\(title(boundary)) 이동")
             if let time = model.clip?.frames.timestamps[index] {
                 Text(seconds(time.seconds)).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -138,7 +139,6 @@ struct TrimControls: View {
             .frame(width: 9, height: 24)
             .frame(width: 24, height: 34)
             .contentShape(Rectangle())
-            .position(x: x, y: y)
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("trimHandles"))
                 .updating($dragged) { value, state, _ in
                     state = DraggedBoundary(boundary: boundary,
@@ -149,7 +149,7 @@ struct TrimControls: View {
                     let frame = dragFrame(boundary, translation: value.translation.width, width: width, last: lastFrame)
                     model.setTrimBoundary(boundary, to: frame)
                 })
-            .accessibilityLabel("\(title(boundary)) 손잡이")
+            .position(x: x, y: y)
             .accessibilityHidden(true)
     }
 
