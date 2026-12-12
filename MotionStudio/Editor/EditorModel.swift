@@ -116,6 +116,14 @@ final class EditorModel: ObservableObject {
         catch { showError(error) }
     }
 
+    func renameProject(_ project: RecentProject, to name: String) async {
+        do {
+            let updated = try await projectsStore.rename(id: project.id, name: name)
+            if currentProject?.id == project.id { currentProject = updated }
+            updateRecent(updated)
+        } catch { showError(error) }
+    }
+
     @discardableResult
     func openProject(_ project: RecentProject, revision: UUID? = nil) async -> Bool {
         guard !isBusy else { return false }
@@ -269,8 +277,8 @@ final class EditorModel: ObservableObject {
     }
 
     func setFramingTime(start: Bool) {
-        guard let time = currentTime, let trackingPreview else { return }
-        let time = min(trackingPreview.lastTime, max(trackingPreview.firstTime, time))
+        guard let playhead = currentTime, let trackingPreview else { return }
+        let time = min(trackingPreview.lastTime, max(trackingPreview.firstTime, playhead))
         if start {
             guard time < (framing.endTime?.time ?? trackingPreview.lastTime) else {
                 status = "시작 시각은 끝 시각보다 먼저여야 합니다."

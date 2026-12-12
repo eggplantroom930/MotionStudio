@@ -33,8 +33,9 @@ struct RecentProject: Codable, Equatable, Identifiable {
     let sourceName: String
     var updatedAt: Date
     var revisions: [Revision]
+    var customName: String?
 
-    var name: String { (sourceName as NSString).deletingPathExtension }
+    var name: String { customName ?? (sourceName as NSString).deletingPathExtension }
 }
 
 actor ProjectStore {
@@ -82,6 +83,18 @@ actor ProjectStore {
         return folders.compactMap { UUID(uuidString: $0.lastPathComponent) }
             .compactMap { try? read(RecentProject.self, from: manifestURL($0)) }
             .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func rename(id: UUID, name: String) throws -> RecentProject {
+        var project = try read(RecentProject.self, from: manifestURL(id))
+        let cleaned = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        project.customName = cleaned.isEmpty ? nil : cleaned
+        try write(project, to: manifestURL(id))
+        return project
+    }
+
+    func previewMedia(id: UUID) throws -> URL {
+        try mediaURL(read(RecentProject.self, from: manifestURL(id)))
     }
 
     func load(id: UUID, revisionID: UUID? = nil) throws -> (RecentProject, ProjectSnapshot, URL) {
