@@ -22,6 +22,7 @@ struct TimelineView: View {
                     .labelStyle(.iconOnly)
                 }
                 .keyboardShortcut(.space, modifiers: [])
+                .disabled(model.cinematicSelectionDraft != nil)
 
                 Button { model.seek(to: model.frameIndex + 1) } label: {
                     Label("다음 프레임", systemImage: "forward.frame").labelStyle(.iconOnly)
@@ -57,7 +58,7 @@ struct TimelineView: View {
             .buttonStyle(.bordered)
             .buttonBorderShape(.roundedRectangle(radius: 8))
 
-            if showingTrim { trimControls }
+            if showingTrim { TrimControls(model: model) }
 
             Slider(value: Binding(
                 get: { Double(model.frameIndex) },
@@ -67,7 +68,7 @@ struct TimelineView: View {
             .accessibilityLabel("프레임 탐색")
             .accessibilityValue("\(frameCount == 0 ? 0 : model.frameIndex + 1) / \(frameCount)")
 
-            if model.trim != nil {
+            if model.trim != nil, !showingTrim {
                 let kept = model.keptFrames
                 coverage(start: kept.lowerBound, end: kept.upperBound, lastFrame: lastFrame, lost: false, color: .yellow)
                     .accessibilityLabel("남길 구간 \(kept.lowerBound + 1)–\(kept.upperBound + 1) 프레임")
@@ -84,27 +85,6 @@ struct TimelineView: View {
         .padding(12)
         .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(EditorPalette.line).allowsHitTesting(false) }
-    }
-
-    private var trimControls: some View {
-        let range = model.keptFrames
-        return HStack(spacing: 8) {
-            Button("현재 프레임부터", systemImage: "arrow.right.to.line") { model.trimAtPlayhead(start: true) }
-                .keyboardShortcut("i", modifiers: [])
-                .disabled(model.frameIndex > range.upperBound)
-            Button("현재 프레임까지", systemImage: "arrow.left.to.line") { model.trimAtPlayhead(start: false) }
-                .keyboardShortcut("o", modifiers: [])
-                .disabled(model.frameIndex < range.lowerBound)
-            Spacer(minLength: 4)
-            if let duration = model.keptDuration, duration.isNumeric {
-                Text("\(duration.seconds.formatted(.number.precision(.fractionLength(2))))초")
-                    .foregroundStyle(.secondary).monospacedDigit()
-            }
-            Button("자르기 초기화", systemImage: "arrow.counterclockwise") { model.clearTrim() }
-                .labelStyle(.iconOnly).disabled(model.trim == nil)
-        }
-        .font(.caption)
-        .buttonStyle(.bordered)
     }
 
     private func coverage(start: Int, end: Int, lastFrame: Int, lost: Bool, color: Color = EditorPalette.accent) -> some View {

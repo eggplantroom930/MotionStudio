@@ -5,6 +5,11 @@ import SwiftUI
 final class EditorModel: ObservableObject {
     enum PointPicker: Equatable { case subject, start, end }
 
+    struct CinematicSelectionDraft {
+        var shape: SubjectShape
+        var region: SubjectSelection?
+    }
+
     @Published private(set) var clip: VideoClip?
     @Published private(set) var frameIndex = 0
     @Published private(set) var preview: CGImage?
@@ -36,6 +41,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var cameraProgress: TrackingProgress?
     @Published private(set) var trim: ClipTrim?
     @Published private(set) var cinematic: CinematicEdit?
+    @Published private(set) var cinematicTarget: CinematicEdit.Target?
+    @Published private(set) var cinematicSelectionDraft: CinematicSelectionDraft?
     @Published private(set) var cinematicProgress: TrackingProgress?
     @Published private(set) var cinematicStage: CinematicEdit.Stage?
     @Published var isCinematicEnabled = false { didSet { scheduleProjectSave() } }
@@ -69,13 +76,14 @@ final class EditorModel: ObservableObject {
     }
     var canSelect: Bool { preview != nil && !isPlaying && !isBusy }
     var currentTime: CMTime? { clip?.frames.timestamps[frameIndex] }
+    private var activeTrim: ClipTrim? { clip.map { trim ?? .entire($0.frames) } }
     var keptFrames: ClosedRange<Int> {
-        guard let clip else { return 0...0 }
-        return trim?.indices(in: clip.frames) ?? 0...(clip.frames.timestamps.count - 1)
+        guard let clip, let activeTrim else { return 0...0 }
+        return activeTrim.indices(in: clip.frames)
     }
     var keptDuration: CMTime? {
-        guard let clip else { return nil }
-        return (trim ?? ClipTrim(first: 0, last: keptFrames.upperBound)).timeRange(in: clip).duration
+        guard let clip, let activeTrim else { return nil }
+        return activeTrim.timeRange(in: clip).duration
     }
     var selection: CGRect? { subjectSelection?.bounds }
     var selectionTrackingModes: [TrackingMode] {
@@ -83,6 +91,8 @@ final class EditorModel: ObservableObject {
     }
 
     var currentSample: TrackSample? { result?.sample(at: frameIndex) }
+    var canPickCinematicTarget: Bool { clip != nil && !isBusy && isCinematicSeedFrame(frameIndex) }
+    var canAnalyzeCinematicTarget: Bool { cinematicTarget.map { isCinematicSeedFrame($0.frameIndex) } ?? true }
     var activeCinematicPlan: CinematicPlan? { isCinematicEnabled ? cinematic?.plan : nil }
     var playbackSubject: TrackingPreview? { activeCinematicPlan == nil ? trackingPreview : cinematicTracking }
     var activeCameraMotion: CameraStabilization? { isCameraStabilizationEnabled && activeCinematicPlan == nil ? cameraMotion : nil }
@@ -222,6 +232,8 @@ final class EditorModel: ObservableObject {
         cameraStrength = edits.cameraStrength ?? 1
         trim = edits.trim
         cinematic = edits.cinematic
+        cinematicTarget = edits.cinematicTarget
+        cinematicSelectionDraft = nil
         cinematicTracking = cinematicPreview
         isCinematicEnabled = edits.cinematicEnabled ?? false
         cinematicZoomLimit = edits.cinematicZoomLimit ?? CinematicPlan.defaultLimit
@@ -239,7 +251,7 @@ final class EditorModel: ObservableObject {
             zoom: previewZoom, edges: stabilizationEdges, framing: framing, cameraMotion: cameraMotion,
             cameraEnabled: isCameraStabilizationEnabled, cameraStrength: cameraStrength, trim: trim,
             cinematic: cinematic, cinematicEnabled: isCinematicEnabled, cinematicZoomLimit: cinematicZoomLimit,
-            cinematicSpeedEnabled: cinematicSpeedEnabled
+            cinematicSpeedEnabled: cinematicSpeedEnabled, cinematicTarget: cinematicTarget
         ))
     }
 
@@ -292,6 +304,12 @@ final class EditorModel: ObservableObject {
 
     func select(_ region: SubjectSelection) {
         guard canSelect, !region.bounds.isEmpty else { return }
+        if var draft = cinematicSelectionDraft {
+            guard isCinematicSeedFrame(frameIndex) else { return }
+            draft.region = region
+            cinematicSelectionDraft = draft
+            return
+        }
         subjectSelection = region
         status = "선택한 프레임에서 정방향 추적을 시작할 수 있습니다."
         scheduleProjectSave()
@@ -422,21 +440,35 @@ final class EditorModel: ObservableObject {
         if target != frameIndex {
             subjectSelection = nil
             correctingFrame = nil
+            cinematicSelectionDraft?.region = nil
         }
         frameIndex = target
         loadPreview()
         scheduleProjectSave()
     }
 
-    func trimAtPlayhead(start: Bool) {
-        guard !isBusy, let clip else { return }
-        pause()
+    func frame(at boundary: ClipTrim.Boundary) -> Int {
         let range = keptFrames
-        guard start ? frameIndex <= range.upperBound : frameIndex >= range.lowerBound else { return }
-        let first = start ? frameIndex : range.lowerBound
-        let last = start ? range.upperBound : frameIndex
-        trim = first == 0 && last == clip.frames.timestamps.count - 1 ? nil : ClipTrim(first: first, last: last)
-        status = "남길 프레임 \(first + 1)–\(last + 1)"
+        return boundary == .start ? range.lowerBound : range.upperBound
+    }
+
+    func allowedTrimFrames(for boundary: ClipTrim.Boundary) -> ClosedRange<Int> {
+        guard let clip, let activeTrim else { return 0...0 }
+        return activeTrim.allowedFrames(for: boundary, in: clip.frames)
+    }
+
+    func trimAtPlayhead(_ boundary: ClipTrim.Boundary) {
+        guard allowedTrimFrames(for: boundary).contains(frameIndex) else { return }
+        setTrimBoundary(boundary, to: frameIndex, reveal: false)
+    }
+
+    func setTrimBoundary(_ boundary: ClipTrim.Boundary, to index: Int, reveal: Bool = true) {
+        guard !isBusy, let clip, let activeTrim else { return }
+        pause()
+        let updated = activeTrim.setting(boundary, to: index, in: clip.frames)
+        trim = updated == .entire(clip.frames) ? nil : updated
+        if reveal { seek(to: frame(at: boundary)) }
+        status = "남길 프레임 \(updated.first + 1)–\(updated.last + 1)"
         scheduleProjectSave()
     }
 
@@ -448,12 +480,18 @@ final class EditorModel: ObservableObject {
         scheduleProjectSave()
     }
 
+    func playKeptRange() {
+        guard !isBusy, cinematicSelectionDraft == nil, clip != nil else { return }
+        seek(to: keptFrames.lowerBound)
+        togglePlayback()
+    }
+
     func togglePlayback() {
         if isPlaying {
             pause()
             return
         }
-        guard !isBusy, let clip, let currentTime else { return }
+        guard !isBusy, cinematicSelectionDraft == nil, let clip, let currentTime else { return }
         subjectSelection = nil
         correctingFrame = nil
         pointPicker = nil
@@ -540,16 +578,60 @@ final class EditorModel: ObservableObject {
 
     func cancelCameraAnalysis() { cameraTask?.cancel() }
 
+    private func isCinematicSeedFrame(_ index: Int) -> Bool {
+        let range = keptFrames
+        return index >= range.lowerBound && index < range.upperBound
+    }
+
+    func beginCinematicSelection() {
+        guard canPickCinematicTarget else { return }
+        pause()
+        guard canPickCinematicTarget else { return }
+        pointPicker = nil
+        let remembered = cinematicTarget.flatMap { $0.frameIndex == frameIndex ? $0.selection : nil }
+        let initial = remembered ?? subjectSelection
+        cinematicSelectionDraft = .init(shape: initial?.shape ?? cinematicTarget?.selection.shape ?? .rectangle, region: initial)
+        status = "미리보기에서 시네마틱 피사체에 맞춰 영역을 그리세요."
+    }
+
+    func changeCinematicSelectionShape(_ shape: SubjectShape) {
+        guard var draft = cinematicSelectionDraft else { return }
+        draft.shape = shape
+        if let region = draft.region { draft.region = SubjectSelection(shape: shape, bounds: region.bounds) }
+        cinematicSelectionDraft = draft
+    }
+
+    func finishCinematicSelection() {
+        guard canSelect, canPickCinematicTarget, let region = cinematicSelectionDraft?.region else { return }
+        cinematicTarget = .init(frameIndex: frameIndex, selection: region)
+        cinematicSelectionDraft = nil
+        scheduleProjectSave()
+        analyzeCinematic()
+    }
+
+    func cancelCinematicSelection() { cinematicSelectionDraft = nil }
+
+    func clearCinematicTarget() {
+        guard !isBusy else { return }
+        cinematicTarget = nil
+        status = "직접 지정을 해제했습니다. 시네마틱 분석을 실행하세요."
+        scheduleProjectSave()
+    }
+
     func analyzeCinematic() {
-        guard let clip, !isBusy else { return }
+        guard let clip, !isBusy, cinematicSelectionDraft == nil, canAnalyzeCinematicTarget else { return }
         pause()
         let kept = keptFrames
+        let manualTarget = cinematicTarget
         var seedIndex = kept.lowerBound
         var seed: SubjectSelection?
-        if let selection = subjectSelection, kept.contains(frameIndex) {
+        if let manualTarget {
+            seed = manualTarget.selection
+            seedIndex = manualTarget.frameIndex
+        } else if let selection = subjectSelection, isCinematicSeedFrame(frameIndex) {
             seed = selection
             seedIndex = frameIndex
-        } else if let previous = result?.samples.first(where: { $0.bounds != nil && kept.contains($0.frameIndex) }),
+        } else if let previous = result?.samples.first(where: { $0.bounds != nil && isCinematicSeedFrame($0.frameIndex) }),
                   let bounds = previous.bounds {
             let box = clip.geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
             if !box.isEmpty {
@@ -569,7 +651,8 @@ final class EditorModel: ObservableObject {
                 let image = seed == nil ? (try? await PreviewFrame.image(in: clip.asset, at: sourceTime)) : nil
                 try Task.checkCancellation()
                 let (edit, motion) = try await CinematicEdit.analyze(clip: clip, startFrame: seedIndex, selection: seed,
-                                                                   preview: image, framing: composition) { stage, progress in
+                                                                   preview: image, requireSubject: manualTarget != nil,
+                                                                   framing: composition) { stage, progress in
                     self.cinematicStage = stage
                     self.cinematicProgress = progress
                 }

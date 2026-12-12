@@ -115,6 +115,9 @@ struct EditorView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .onChange(of: inspectorTab) { _, tab in
+            if tab != .cinematic { model.cancelCinematicSelection() }
+        }
         .modifier(EditorPlaybackEvents(model: model))
     }
 
@@ -292,7 +295,7 @@ struct EditorView: View {
 
     private var viewer: some View {
         Viewer(
-            model: model,
+            model: model, cinematicTools: inspectorTab == .cinematic,
             openPhotos: { pickingPhotoVideo = true },
             openFiles: { importing = true }
         )
@@ -458,9 +461,63 @@ struct EditorView: View {
 
     private var cinematicControls: some View {
         VStack(alignment: .leading, spacing: 13) {
+            if let draft = model.cinematicSelectionDraft {
+                cinematicSelectionControls(draft: draft)
+            } else {
+                cinematicTargetControls
+                cinematicOutputControls
+            }
+        }
+    }
+
+    private func cinematicSelectionControls(draft: EditorModel.CinematicSelectionDraft) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("시네마틱 피사체 선택").font(.headline)
+            Text(model.canPickCinematicTarget ? "미리보기에서 영역을 그린 뒤 손잡이로 맞추세요." : "남길 구간에서 끝점보다 앞선 프레임으로 이동하세요.")
+                .font(.caption).foregroundStyle(.secondary)
+            Picker("영역 모양", selection: Binding(get: { model.cinematicSelectionDraft?.shape ?? draft.shape },
+                                               set: model.changeCinematicSelectionShape)) {
+                ForEach(SubjectShape.allCases) { Text($0.title).tag($0) }
+            }
+            Button("이 피사체로 분석", systemImage: "scope", action: model.finishCinematicSelection)
+                .buttonStyle(.borderedProminent)
+                .disabled(draft.region == nil || !model.canSelect || !model.canPickCinematicTarget)
+            Button("선택 취소", role: .cancel, action: model.cancelCinematicSelection)
+        }
+    }
+
+    private var cinematicTargetControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("피사체").font(.headline)
+            if let target = model.cinematicTarget {
+                Button { model.seek(to: target.frameIndex) } label: {
+                    Label("\(target.frameIndex + 1)번 프레임 · \(target.selection.shape.title)", systemImage: "scope")
+                }
+                .disabled(model.isBusy)
+                Button("직접 지정 해제", action: model.clearCinematicTarget)
+                    .font(.caption).disabled(model.isBusy)
+                if !model.canAnalyzeCinematicTarget {
+                    Text("남길 구간에서 끝점보다 앞선 프레임으로 피사체를 다시 지정하세요.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if model.cinematic?.manualTarget != target, model.cinematicProgress == nil {
+                    Text("지정한 피사체로 분석이 필요합니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("자동 선택").font(.caption).foregroundStyle(.secondary)
+            }
+            Button(model.cinematicTarget == nil ? "현재 프레임에서 피사체 선택" : "현재 프레임에서 다시 지정",
+                   systemImage: "selection.pin.in.out", action: model.beginCinematicSelection)
+                .buttonStyle(.bordered)
+                .disabled(!model.canPickCinematicTarget)
+        }
+    }
+
+    private var cinematicOutputControls: some View {
+        VStack(alignment: .leading, spacing: 13) {
             Button(model.cinematic == nil ? "시네마틱 분석" : "다시 분석", systemImage: "sparkles.tv", action: model.analyzeCinematic)
                 .buttonStyle(.borderedProminent)
-                .disabled(model.isBusy || model.clip == nil)
+                .disabled(model.isBusy || model.clip == nil || !model.canAnalyzeCinematicTarget)
             if let edit = model.cinematic {
                 Toggle("시네마틱 적용", isOn: $model.isCinematicEnabled)
                     .disabled(model.isBusy)

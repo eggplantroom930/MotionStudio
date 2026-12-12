@@ -3,10 +3,16 @@ import SwiftUI
 
 struct Viewer: View {
     @ObservedObject var model: EditorModel
+    let cinematicTools: Bool
     let openPhotos: () -> Void
     let openFiles: () -> Void
     @GestureState private var dragSelection: SubjectSelection?
     @GestureState private var dragPoint: CGPoint?
+
+    private var editableSelection: SubjectSelection? {
+        if let draft = model.cinematicSelectionDraft { return draft.region }
+        return model.subjectSelection
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -15,9 +21,10 @@ struct Viewer: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let clip = model.clip {
                 let size = fittedSize(clip.geometry.displaySize, in: geometry.size)
-                let tracking = model.playbackSubject
+                let picking = model.cinematicSelectionDraft != nil
+                let tracking = picking ? nil : model.playbackSubject
                 let strength = model.effectiveLockStrength
-                let viewport = model.stabilizationViewport
+                let viewport = picking ? StabilizationViewport(zoom: 1, edges: .black) : model.stabilizationViewport
                 ZStack {
                     if model.isPlaying {
                         PlayerSurface(player: model.player, tracking: tracking, strength: strength, viewport: viewport,
@@ -29,22 +36,23 @@ struct Viewer: View {
                             tracking?.frame(at: $0, strength: strength, cropMargin: viewport.cropMargin,
                                             framing: model.framing, zoom: viewport.zoom)
                         }
-                        let camera = model.currentTime.flatMap {
+                        let camera = picking ? nil : model.currentTime.flatMap {
                             model.activeCameraMotion?.translation(at: $0, strength: model.cameraStrength,
                                                                   margin: viewport.cropMargin, framing: model.framing)
                         }
-                        let cinematic = model.currentTime.flatMap {
+                        let cinematic = picking ? nil : model.currentTime.flatMap {
                             model.activeCinematicPlan?.transform(at: $0, zoomLimit: model.cinematicZoomLimit)
                         }
                         let transform = cinematic ?? viewport.transform(translation: camera ?? trackingFrame?.translation ?? .zero)
-                        let selected = dragSelection ?? model.subjectSelection
+                        let saved = model.cinematicTarget.flatMap { $0.frameIndex == model.frameIndex ? $0.selection : nil }
+                        let selected = dragSelection ?? (cinematicTools && !picking ? saved : editableSelection)
                         let region = (selected?.bounds ?? trackingFrame?.region).map(transform.visibleRegion)
                         let outline = (selected?.trackingOutline ?? trackingFrame?.outline)?.map(transform.visiblePoint(for:))
                         FrameViewportView(image: frame, transform: transform, edges: viewport.edges)
 
                         if let region {
                             RegionOutline(region: region, outline: outline, size: size, isSelection: selected != nil,
-                                          vertexHandles: selected?.shape.editsVertices == true)
+                                          vertexHandles: selected?.shape.editsVertices == true && (!cinematicTools || picking))
                         }
                         if cinematic == nil && camera == nil && (model.pointPicker != nil || model.framing.placement != .original) {
                             if let subject = trackingFrame?.subjectPoint {
@@ -61,7 +69,7 @@ struct Viewer: View {
                             Color.clear.contentShape(Rectangle())
                                 .gesture(pointGesture(in: size, transform: transform))
                                 .accessibilityHidden(true)
-                        } else if model.canSelect {
+                        } else if model.canSelect && (picking ? model.canPickCinematicTarget : !cinematicTools) {
                             Color.clear
                                 .contentShape(Rectangle())
                                 .gesture(selectionGesture(in: size, transform: transform))
@@ -131,7 +139,7 @@ struct Viewer: View {
         guard size.width > 0, size.height > 0 else { return nil }
         let start = drag.startLocation
         let end = drag.location
-        let selection = model.subjectSelection
+        let selection = editableSelection
         let startVisible = CGPoint(x: start.x / size.width, y: start.y / size.height)
         let endVisible = CGPoint(x: end.x / size.width, y: end.y / size.height)
         let startSource = transform.sourcePoint(for: startVisible)
@@ -163,7 +171,9 @@ struct Viewer: View {
             box = RegionSelection.update(operation, region: selection?.bounds, start: startSource, end: endSource, minimum: minimum)
         }
         guard !box.isEmpty else { return nil }
-        if case .draw = operation { return SubjectSelection(shape: model.selectionShape, bounds: box) }
+        if case .draw = operation {
+            return SubjectSelection(shape: model.cinematicSelectionDraft?.shape ?? model.selectionShape, bounds: box)
+        }
         return selection?.fitted(to: box)
     }
 

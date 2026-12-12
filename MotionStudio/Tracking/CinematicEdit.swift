@@ -1,14 +1,28 @@
 import AVFoundation
 
 struct CinematicEdit: Codable, Equatable {
+    struct Target: Codable, Equatable {
+        let frameIndex: Int
+        let selection: SubjectSelection
+    }
+
     let plan: CinematicPlan
     let subject: TrackingResult?
+    let manualTarget: Target?
+
+    private enum AnalysisError: LocalizedError {
+        case subjectLost
+
+        var errorDescription: String? {
+            "선택한 피사체를 충분히 추적하지 못했습니다. 피사체의 윤곽이 뚜렷한 프레임에서 영역을 다시 지정하세요."
+        }
+    }
 
     enum Stage: String {
         case subject = "피사체 추적", background = "배경 안정화", framing = "화면 범위 계산"
     }
 
-    static func analyze(clip: VideoClip, startFrame: Int, selection: SubjectSelection?, preview: CGImage?,
+    static func analyze(clip: VideoClip, startFrame: Int, selection: SubjectSelection?, preview: CGImage?, requireSubject: Bool = false,
                         framing: StabilizationFraming,
                         progress: @MainActor (Stage, TrackingProgress) -> Void) async throws -> (Self, TrackingPreview?) {
         let frameCount = clip.frames.timestamps.count
@@ -32,6 +46,7 @@ struct CinematicEdit: Codable, Equatable {
                 motion = try await TrackingPreview.prepare(result: tracked, geometry: clip.geometry)
             }
         }
+        if requireSubject, subject == nil { throw AnalysisError.subjectLost }
 
         await progress(.background, TrackingProgress(processed: 0, total: frameCount))
         let camera = try await CameraStabilization.analyze(clip: clip, useBackgroundFeatures: true, excluding: subject) {
@@ -39,6 +54,7 @@ struct CinematicEdit: Codable, Equatable {
         }
         await progress(.framing, TrackingProgress(processed: 0, total: frameCount))
         let plan = try CinematicPlan.make(clip: clip, tracking: motion, camera: camera, framing: framing)
-        return (CinematicEdit(plan: plan, subject: subject), motion)
+        let manualTarget = requireSubject ? selection.map { Target(frameIndex: startFrame, selection: $0) } : nil
+        return (CinematicEdit(plan: plan, subject: subject, manualTarget: manualTarget), motion)
     }
 }

@@ -104,6 +104,24 @@ final class OpenCVTrackingTests: XCTestCase {
         XCTAssertLessThan(sqrt(meanSquare), 2.8)
     }
 
+    func testCinematicTracksTheManualShapeFromTheChosenFrame() async throws {
+        let clip = try await openFixture("opencv-motion")
+        let shape = SubjectSelection(shape: .diamond, bounds: seedRegion)
+        let target = CinematicEdit.Target(frameIndex: 2, selection: shape)
+        let (edit, preview) = try await CinematicEdit.analyze(clip: clip, startFrame: target.frameIndex,
+                                                            selection: target.selection, preview: nil, requireSubject: true,
+                                                            framing: .init()) { _, _ in }
+        XCTAssertNotNil(preview)
+        XCTAssertEqual(edit.manualTarget, target)
+        let seed = try XCTUnwrap(edit.subject?.samples.first)
+        XCTAssertEqual(seed.frameIndex, target.frameIndex)
+        XCTAssertEqual(seed.presentationTime, MediaTimestamp(clip.frames.timestamps[2]))
+        XCTAssertEqual(seed.outline?.count, 4)
+        XCTAssertEqual(try XCTUnwrap(seed.outline?.first).x, 122, accuracy: 0.001)
+        XCTAssertEqual(edit.subject?.termination, .endOfClip)
+        XCTAssertEqual(edit.plan.keyframes.count, clip.frames.timestamps.count)
+    }
+
     func testOpenCVTracksTheSelectedDiamondAndExportsItsMovingOutline() async throws {
         let clip = try await openFixture("opencv-motion")
         let diamond = SubjectSelection(shape: .diamond, bounds: seedRegion)

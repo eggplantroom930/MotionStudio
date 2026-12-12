@@ -25,6 +25,7 @@ struct ProjectSnapshot: Codable, Equatable {
         var cinematicEnabled: Bool?
         var cinematicZoomLimit: Double?
         var cinematicSpeedEnabled: Bool?
+        var cinematicTarget: CinematicEdit.Target?
     }
 
     var frameIndex = 0

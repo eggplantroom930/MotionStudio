@@ -10,13 +10,35 @@ final class MediaIntegrationTests: XCTestCase {
         let clip = try await MediaImport.open(source)
         let out = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mov")
         defer { try? FileManager.default.removeItem(at: out) }
-        let trim = ClipTrim(first: 1, last: 4)
+        let trim = ClipTrim.entire(clip.frames)
+            .setting(.start, to: 1, in: clip.frames)
+            .setting(.end, to: 4, in: clip.frames)
         try await VideoPhotoExport.render(clip: clip, appearance: .init(plates: nil, cover: .mosaic), trim: trim, to: out)
         let edited = try await MediaImport.open(out)
         let relative = edited.frames.timestamps.map { CMTimeSubtract($0, edited.frames.timestamps[0]) }
         XCTAssertEqual(relative, [0, 2, 3, 7].map { CMTime(value: $0, timescale: 30) })
         XCTAssertEqual(edited.geometry.displaySize, clip.geometry.displaySize)
         XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
+    func testPrecisionTrimBoundsClampIndependentlyAndCanKeepOneFrame() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "uneven-pts"))
+        let full = ClipTrim.entire(clip.frames)
+        let fromThird = full.setting(.start, to: 2, in: clip.frames)
+        XCTAssertEqual(fromThird.allowedFrames(for: .end, in: clip.frames), 2...6)
+        let one = fromThird.setting(.end, to: 1, in: clip.frames)
+        XCTAssertEqual(one.indices(in: clip.frames), 2...2)
+        XCTAssertEqual(one.allowedFrames(for: .start, in: clip.frames), 0...2)
+        XCTAssertEqual(one.setting(.start, to: 6, in: clip.frames), one)
+        XCTAssertEqual(one.setting(.start, to: -5, in: clip.frames), ClipTrim(first: 0, last: 2))
+        XCTAssertEqual(one.setting(.end, to: 21, in: clip.frames), fromThird)
+        XCTAssertEqual(one.timeRange(in: clip).duration, CMTime(value: 1, timescale: 30))
+
+        let output = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try await VideoPhotoExport.render(clip: clip, appearance: .init(plates: nil, cover: .mosaic), trim: one, to: output)
+        let edited = try await MediaImport.open(output)
+        XCTAssertEqual(edited.frames.timestamps.count, 1)
     }
 
     func testXVYCC5994SupportsExplicitRec709ExportAndKeepsFrameTimes() async throws {
@@ -67,6 +89,8 @@ final class MediaIntegrationTests: XCTestCase {
         edited.edits.trim = ClipTrim(first: 1, last: 5)
         edited.edits.shapedSelection = SubjectSelection(shape: .diamond, bounds: edited.edits.selection!.rect)
         edited.edits.selectionShape = .diamond
+        edited.edits.cinematicTarget = .init(frameIndex: 2, selection: SubjectSelection(shape: .ellipse,
+                                                                                       bounds: CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.4)))
         let updated = try await store.save(id: record.id, snapshot: edited)
         _ = try await store.rename(id: record.id, name: "  작업 사본  ")
         edited.frameIndex = 3
