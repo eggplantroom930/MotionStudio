@@ -1,12 +1,14 @@
 import AVFoundation
 import CoreImage
+import CoreVideo
 
 enum VideoPhotoExport {
     enum ExportError: LocalizedError {
         case unsupported
         case unsupportedColor
+        case rec709Required
         case formatChanged
-        case colorChanged
+        case colorChanged(expected: String, actual: String)
         case timelineChanged
         case failed
 
@@ -14,12 +16,46 @@ enum VideoPhotoExport {
             switch self {
             case .unsupported: "이 해상도나 코덱의 편집본을 저장할 수 없습니다."
             case .unsupportedColor: "편집본 저장에는 비트 심도를 확인할 수 있는 8비트 SDR 영상이 필요합니다."
+            case .rec709Required: "이 영상은 xvYCC 전달 함수를 사용합니다. 편집본은 Rec.709 호환 저장을 선택하세요."
             case .formatChanged: "내보낸 영상의 해상도 또는 오디오 구성이 달라져 저장을 중단했습니다."
-            case .colorChanged: "내보낸 영상의 비트 심도 또는 색 정보가 달라져 저장을 중단했습니다."
+            case let .colorChanged(expected, actual): "색 정보 검증에 실패했습니다.\n기대값 \(expected)\n출력값 \(actual)"
             case .timelineChanged: "내보낸 영상의 프레임 시각이 달라져 저장을 중단했습니다."
             case .failed: "사진 앱에 저장할 영상 파일을 만들 수 없습니다."
             }
         }
+    }
+
+    enum ColorPolicy {
+        case original, rec709
+
+        func output(for source: VideoFormat) throws -> ColorTags {
+            switch self {
+            case .original:
+                guard !source.needsRec709ForEditedExport else { throw ExportError.rec709Required }
+                return ColorTags(primaries: source.colorPrimaries, transfer: source.transferFunction, matrix: source.yCbCrMatrix)
+            case .rec709:
+                return ColorTags(
+                    primaries: kCVImageBufferColorPrimaries_ITU_R_709_2 as String,
+                    transfer: kCVImageBufferTransferFunction_ITU_R_709_2 as String,
+                    matrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String
+                )
+            }
+        }
+    }
+
+    struct ColorTags {
+        let primaries: String?
+        let transfer: String?
+        let matrix: String?
+
+        func matches(_ output: VideoFormat) -> Bool {
+            output.supportsEditedExport
+                && (primaries == nil || primaries == output.colorPrimaries)
+                && (transfer == nil || transfer == output.transferFunction)
+                && (matrix == nil || matrix == output.yCbCrMatrix)
+        }
+
+        var summary: String { [primaries, transfer, matrix].map { $0 ?? "미표기" }.joined(separator: " / ") }
     }
 
     struct Appearance {
@@ -28,14 +64,16 @@ enum VideoPhotoExport {
         var tracking: TrackingPreview? = nil
         var lockStrength: Double = 0
         var zoom: CGFloat = 1
+        var speedStrength: Double = 0
     }
 
     static func composition(
-        clip: VideoClip, appearance: Appearance, preview: Bool = false, format: VideoFormat? = nil
+        clip: VideoClip, appearance: Appearance, preview: Bool = false, color: ColorTags? = nil,
+        timedAsset: AVAsset? = nil, timingTrack: CMPersistentTrackID? = nil, retiming: SpeedRetiming? = nil
     ) -> AVMutableVideoComposition {
         let frames = clip.frames
-        let composition = AVMutableVideoComposition(asset: clip.asset) { request in
-            let time = request.compositionTime
+        let composition = AVMutableVideoComposition(asset: timedAsset ?? clip.asset) { request in
+            let time = retiming?.sourceTime(at: request.compositionTime) ?? request.compositionTime
             guard time.isNumeric else {
                 request.finish(with: ExportError.timelineChanged)
                 return
@@ -50,32 +88,42 @@ enum VideoPhotoExport {
             request.finish(with: output, context: nil)
         }
         composition.renderSize = clip.geometry.displaySize
-        composition.sourceTrackIDForFrameTiming = clip.track.trackID
+        composition.sourceTrackIDForFrameTiming = timingTrack ?? clip.track.trackID
         if preview {
             composition.renderScale = Float(min(1, 2048 / max(composition.renderSize.width, composition.renderSize.height)))
         }
-        if let format {
-            composition.colorPrimaries = format.colorPrimaries
-            composition.colorTransferFunction = format.transferFunction
-            composition.colorYCbCrMatrix = format.yCbCrMatrix
+        if let color {
+            composition.colorPrimaries = color.primaries
+            composition.colorTransferFunction = color.transfer
+            composition.colorYCbCrMatrix = color.matrix
         }
         return composition
     }
 
-    static func render(clip: VideoClip, appearance: Appearance, to destination: URL) async throws {
+    static func render(
+        clip: VideoClip, appearance: Appearance, colorPolicy: ColorPolicy = .original, to destination: URL
+    ) async throws {
         let inputFormats = try await clip.track.load(.formatDescriptions).map(VideoFormat.init)
         guard let format = inputFormats.first, format.supportsEditedExport,
               inputFormats.allSatisfy({ $0 == format }) else {
             throw ExportError.unsupportedColor
         }
+        let color = try colorPolicy.output(for: format)
+        let retiming = try await SpeedRetiming.make(clip: clip, appearance: appearance)
+        let timed = try await retiming?.composition(for: clip)
+        let exportAsset: AVAsset = timed.map { $0.asset as AVAsset } ?? clip.asset
         let preset = max(clip.metadata.displayWidth, clip.metadata.displayHeight) > 4096
             ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
-        guard let exporter = AVAssetExportSession(asset: clip.asset, presetName: preset),
+        guard let exporter = AVAssetExportSession(asset: exportAsset, presetName: preset),
               exporter.supportedFileTypes.contains(.mov) else {
             throw ExportError.unsupported
         }
 
-        exporter.videoComposition = composition(clip: clip, appearance: appearance, format: format)
+        exporter.videoComposition = composition(
+            clip: clip, appearance: appearance, color: color, timedAsset: timed?.asset,
+            timingTrack: timed?.trackID, retiming: retiming
+        )
+        if retiming != nil { exporter.audioTimePitchAlgorithm = .spectral }
         exporter.outputURL = destination
         exporter.outputFileType = .mov
         await withTaskCancellationHandler {
@@ -85,7 +133,7 @@ enum VideoPhotoExport {
         }
         try Task.checkCancellation()
         guard exporter.status == .completed else { throw exporter.error ?? ExportError.failed }
-        try await verify(destination, against: clip, format: format)
+        try await verify(destination, against: clip, color: color, retiming: retiming)
     }
 
     private static func transform(_ image: CIImage, translation: CGVector, zoom: CGFloat) -> CIImage {
@@ -100,7 +148,7 @@ enum VideoPhotoExport {
         return image.transformed(by: transform).composited(over: background).cropped(to: extent)
     }
 
-    private static func verify(_ url: URL, against clip: VideoClip, format: VideoFormat) async throws {
+    private static func verify(_ url: URL, against clip: VideoClip, color: ColorTags, retiming: SpeedRetiming?) async throws {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw ExportError.formatChanged
@@ -112,13 +160,20 @@ enum VideoPhotoExport {
             throw ExportError.formatChanged
         }
         let outputFormats = try await track.load(.formatDescriptions).map(VideoFormat.init)
-        guard !outputFormats.isEmpty, outputFormats.allSatisfy({ $0.preservesColor(of: format) }) else {
-            throw ExportError.colorChanged
+        guard !outputFormats.isEmpty, outputFormats.allSatisfy(color.matches) else {
+            let actual = outputFormats.map {
+                "\($0.bitsPerComponent.map(String.init) ?? "미표기")-bit "
+                    + ColorTags(primaries: $0.colorPrimaries, transfer: $0.transferFunction, matrix: $0.yCbCrMatrix).summary
+            }.joined(separator: ", ")
+            throw ExportError.colorChanged(expected: "8-bit \(color.summary)", actual: actual.isEmpty ? "미표기" : actual)
         }
         let output = try FrameIndex.read(asset: asset, track: track, range: range).timestamps
-        let source = clip.frames.timestamps
+        let source = clip.frames.timestamps.map { retiming?.targetTime(at: $0) ?? $0 }
         guard output.count == source.count, zip(output, source).allSatisfy({ a, b in
-            CMTimeCompare(CMTimeSubtract(a, output[0]), CMTimeSubtract(b, source[0])) == 0
+            let actual = CMTimeSubtract(a, output[0])
+            let expected = CMTimeSubtract(b, source[0])
+            if let retiming { return retiming.matches(actual: actual, expected: expected, outputTimescale: a.timescale) }
+            return CMTimeCompare(actual, expected) == 0
         }) else {
             throw ExportError.timelineChanged
         }

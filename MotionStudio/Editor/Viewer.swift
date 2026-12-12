@@ -62,7 +62,8 @@ struct Viewer: View {
             }
         }
         .background(.black.opacity(0.72))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(EditorPalette.line).allowsHitTesting(false) }
     }
 
     private func selectionGesture(in size: CGSize, transform: ViewportTransform) -> some Gesture {

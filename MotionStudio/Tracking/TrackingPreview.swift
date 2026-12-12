@@ -11,6 +11,7 @@ struct TrackingPreview {
         let time: CGFloat
         let center: CGPoint
         let size: CGSize
+        var approachSize: CGSize? = nil
         var velocity = CGVector.zero
     }
 
@@ -40,11 +41,24 @@ struct TrackingPreview {
                 break
             }
             let region = geometry.displayRect(fromSourcePixels: bounds.rect)
-            recorded.append(Keyframe(time: time, center: CGPoint(x: region.midX, y: region.midY), size: region.size))
+            let approachSize = sample.motion.flatMap(Self.quadrilateralSize)
+                .map { CGSize(width: $0, height: $0) }
+                ?? CGSize(width: sqrt(bounds.width * bounds.height), height: sqrt(bounds.width * bounds.height))
+            recorded.append(Keyframe(time: time, center: CGPoint(x: region.midX, y: region.midY),
+                                     size: region.size, approachSize: approachSize))
         }
         let keyframes = try smooth(recorded)
-        let approachSpeed = ApproachSpeedCurve(samples: keyframes.map { ($0.time, $0.size) })
+        let approachSpeed = ApproachSpeedCurve(samples: keyframes.map { ($0.time, $0.approachSize ?? $0.size) })
         return Self(startTime: start, keyframes: keyframes, lossTime: lossTime, approachSpeed: approachSpeed)
+    }
+
+    private static func quadrilateralSize(_ motion: TrackingMotion) -> CGFloat? {
+        guard motion.corners.count == 4 else { return nil }
+        let corners = motion.corners
+        let area = zip(corners, corners.dropFirst() + corners.prefix(1)).reduce(0.0) { total, edge in
+            total + edge.0.x * edge.1.y - edge.1.x * edge.0.y
+        }
+        return area != 0 && area.isFinite ? sqrt(abs(area) / 2) : nil
     }
 
     func playbackRate(at time: CMTime, strength: Double) -> Float {
@@ -133,6 +147,7 @@ struct TrackingPreview {
             var timeY: CGFloat = 0
             var width: CGFloat = 0
             var height: CGFloat = 0
+            var approachEdge: CGFloat = 0
             for neighbor in input[left..<right] {
                 let delta = neighbor.time - point.time
                 let falloff = 1 - abs(delta) / smoothingRadius
@@ -146,6 +161,7 @@ struct TrackingPreview {
                 timeY += w * delta * neighbor.center.y
                 width += w * neighbor.size.width
                 height += w * neighbor.size.height
+                approachEdge += w * (neighbor.approachSize?.width ?? 0)
             }
 
             let determinant = weight * timeSquared - time * time
@@ -153,7 +169,9 @@ struct TrackingPreview {
                 ? CGPoint(x: (timeSquared * x - time * timeX) / determinant,
                           y: (timeSquared * y - time * timeY) / determinant)
                 : CGPoint(x: x / weight, y: y / weight)
-            output.append(Keyframe(time: point.time, center: center, size: CGSize(width: width / weight, height: height / weight)))
+            let edge = approachEdge / weight
+            output.append(Keyframe(time: point.time, center: center, size: CGSize(width: width / weight, height: height / weight),
+                                   approachSize: CGSize(width: edge, height: edge)))
         }
 
         for index in output.indices {

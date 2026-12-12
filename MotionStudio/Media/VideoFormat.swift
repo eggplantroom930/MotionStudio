@@ -29,11 +29,12 @@ struct VideoFormat: Equatable {
 
     var supportsEditedExport: Bool { bitsPerComponent == 8 && !isHDR }
 
-    func preservesColor(of source: VideoFormat) -> Bool {
-        supportsEditedExport
-            && (source.colorPrimaries == nil || colorPrimaries == source.colorPrimaries)
-            && (source.transferFunction == nil || transferFunction == source.transferFunction)
-            && (source.yCbCrMatrix == nil || yCbCrMatrix == source.yCbCrMatrix)
+    var needsRec709ForEditedExport: Bool {
+        supportsEditedExport && Self.isXVYCCTransfer(transferFunction)
+    }
+
+    static func isXVYCCTransfer(_ value: String?) -> Bool {
+        ["TransferFunction#11", "IEC_61966_2_4", "IEC_61966-2-4"].contains(value ?? "")
     }
 
     private static func hdrTransfer(_ value: String?) -> Bool {

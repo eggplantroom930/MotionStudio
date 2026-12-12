@@ -43,6 +43,16 @@ final class EditorModel: ObservableObject {
 
     var currentSample: TrackSample? { result?.sample(at: frameIndex) }
     var effectiveLockStrength: Double { isSubjectLockEnabled ? subjectLockStrength : 0 }
+    var effectiveSpeedStrength: Double {
+        isApproachBalanceEnabled && trackingPreview?.canBalanceApproach == true ? approachBalanceStrength : 0
+    }
+    var hasMovieEdits: Bool {
+        plateMasks?.hasDetections == true || previewZoom != 1 || effectiveSpeedStrength > 0
+            || (trackingPreview != nil && effectiveLockStrength > 0)
+    }
+    var needsRec709ForMovie: Bool {
+        hasMovieEdits && VideoFormat.isXVYCCTransfer(clip?.metadata.transferFunction)
+    }
 
     func importVideo(_ load: () async throws -> VideoClip) async {
         guard !isBusy else { return }
@@ -168,15 +178,15 @@ final class EditorModel: ObservableObject {
             let delta = target - player.rate
             if abs(delta) > 0.01 {
                 // Ramp the rate in small steps to protect smooth video and audio playback.
-                player.rate += min(0.12, max(-0.12, delta))
+                player.rate += min(0.075, max(-0.075, delta))
             }
             if playbackRate != player.rate { playbackRate = player.rate }
         }
     }
 
     private func approachRate(at time: CMTime) -> Float {
-        guard isApproachBalanceEnabled else { return 1 }
-        return trackingPreview?.playbackRate(at: time, strength: approachBalanceStrength) ?? 1
+        guard effectiveSpeedStrength > 0 else { return 1 }
+        return trackingPreview?.playbackRate(at: time, strength: effectiveSpeedStrength) ?? 1
     }
 
     func playbackEnded(_ notification: Notification) {
@@ -330,21 +340,20 @@ final class EditorModel: ObservableObject {
         if !isPlaying { loadPreview() }
     }
 
-    func saveMovieToPhotos() {
+    func saveMovieToPhotos(colorPolicy: VideoPhotoExport.ColorPolicy = .original) {
         guard let clip, !isBusy else { return }
-        if let masks = plateMasks, !masks.hasDetections {
-            errorMessage = "저장할 가림 영역이 없습니다. 번호판 영역을 직접 추가하거나 가림을 초기화하세요."
-            return
+        let render: Bool
+        switch colorPolicy {
+        case .original: render = hasMovieEdits
+        case .rec709: render = true
         }
         pause()
         isSavingMovie = true
         status = "사진 앱에 저장할 영상을 준비하는 중입니다."
         let appearance = VideoPhotoExport.Appearance(
             plates: plateMasks, cover: plateCover, tracking: trackingPreview,
-            lockStrength: effectiveLockStrength, zoom: previewZoom
+            lockStrength: effectiveLockStrength, zoom: previewZoom, speedStrength: effectiveSpeedStrength
         )
-        let hasEdits = appearance.plates?.hasDetections == true || appearance.zoom != 1
-            || (appearance.tracking != nil && appearance.lockStrength > 0)
         saveTask = Task {
             let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
             defer {
@@ -354,9 +363,11 @@ final class EditorModel: ObservableObject {
             }
             do {
                 try await PhotoLibrarySave.authorize()
-                if hasEdits { try await VideoPhotoExport.render(clip: clip, appearance: appearance, to: output) }
+                if render {
+                    try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: colorPolicy, to: output)
+                }
                 try Task.checkCancellation()
-                try await PhotoLibrarySave.save(hasEdits ? output : clip.asset.url, type: .video)
+                try await PhotoLibrarySave.save(render ? output : clip.asset.url, type: .video)
                 status = "사진 앱에 영상을 저장했습니다."
             } catch is CancellationError {
                 status = "영상 저장을 취소했습니다."

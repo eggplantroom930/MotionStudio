@@ -7,7 +7,7 @@ struct TimelineView: View {
     var body: some View {
         let frameCount = model.clip?.frames.timestamps.count ?? 0
         let lastFrame = max(0, frameCount - 1)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Button { model.seek(to: model.frameIndex - 1) } label: {
                     Label("이전 프레임", systemImage: "backward.frame").labelStyle(.iconOnly)
@@ -40,6 +40,7 @@ struct TimelineView: View {
             }
             .font(.subheadline.monospacedDigit())
             .buttonStyle(.bordered)
+            .buttonBorderShape(.roundedRectangle(radius: 8))
 
             Slider(value: Binding(
                 get: { Double(model.frameIndex) },
@@ -58,7 +59,8 @@ struct TimelineView: View {
         }
         .disabled(model.clip == nil || model.isBusy)
         .padding(12)
-        .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+        .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(EditorPalette.line).allowsHitTesting(false) }
     }
 
     private func coverage(start: Int, end: Int, lastFrame: Int, lost: Bool) -> some View {

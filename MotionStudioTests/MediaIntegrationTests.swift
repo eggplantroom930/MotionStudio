@@ -1,8 +1,52 @@
 import AVFoundation
+import CoreVideo
 import XCTest
 @testable import MotionStudio
 
 final class MediaIntegrationTests: XCTestCase {
+    func testXVYCC5994SupportsExplicitRec709ExportAndKeepsFrameTimes() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "xvycc-5994"))
+        XCTAssertTrue(VideoFormat.isXVYCCTransfer(clip.metadata.transferFunction), "\(clip.metadata.transferFunction ?? "nil")")
+        XCTAssertEqual(clip.metadata.bitsPerComponent, 8)
+        XCTAssertEqual(clip.frames.timestamps.count, 96)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let appearance = VideoPhotoExport.Appearance(plates: nil, cover: .mosaic, zoom: 1.05)
+        do {
+            try await VideoPhotoExport.render(clip: clip, appearance: appearance, to: output)
+            XCTFail("An explicit color conversion is required for edited xvYCC")
+        } catch VideoPhotoExport.ExportError.rec709Required {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        }
+        try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: .rec709, to: output)
+        let edited = try await MediaImport.open(output)
+        XCTAssertEqual(edited.metadata.transferFunction, kCVImageBufferTransferFunction_ITU_R_709_2 as String)
+        XCTAssertTrue(edited.metadata.hasAudio)
+        XCTAssertEqual(edited.frames.timestamps, clip.frames.timestamps)
+    }
+
+    func testApproachSpeedExportRetimesFramesAndKeepsAudio() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "xvycc-5994"))
+        let samples = clip.frames.timestamps.enumerated().map { index, time in
+            let elapsed = time.seconds
+            let growth = 0.14 * elapsed + 1.1 * max(0, elapsed - 0.66)
+            let edge = CGFloat(24 * exp(growth))
+            return TrackSample(frameIndex: index, presentationTime: MediaTimestamp(time),
+                               state: index == 0 ? .seed : .tracked,
+                               bounds: PixelRect(CGRect(x: 60, y: 48, width: edge, height: edge)), confidence: 1)
+        }
+        let tracking = TrackingResult(source: clip.metadata, termination: .endOfClip, samples: samples)
+        let preview = try await TrackingPreview.prepare(result: tracking, geometry: clip.geometry)
+        let appearance = VideoPhotoExport.Appearance(plates: nil, cover: .mosaic, tracking: preview, speedStrength: 1)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: .rec709, to: output)
+        let edited = try await MediaImport.open(output)
+        XCTAssertTrue(edited.metadata.hasAudio)
+        XCTAssertEqual(edited.frames.timestamps.count, clip.frames.timestamps.count)
+        XCTAssertNotEqual(edited.frames.timestamps, clip.frames.timestamps)
+    }
+
     func testSDRHDAndUHDExportsKeepRasterAndCFRPresentationTimes() async throws {
         let cases = [
             (name: "cfr-1080p30", width: 1920, height: 1080, fps: 30),
