@@ -38,6 +38,7 @@ struct VideoClip {
     let metadata: VideoMetadata
     let geometry: VideoGeometry
     let frames: FrameIndex
+    let videoRange: CMTimeRange
 }
 
 enum MediaError: LocalizedError {

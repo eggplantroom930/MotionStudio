@@ -20,6 +20,7 @@ struct ProjectSnapshot: Codable, Equatable {
         var cameraMotion: CameraStabilization?
         var cameraEnabled: Bool?
         var cameraStrength: Double?
+        var trim: ClipTrim?
     }
 
     var frameIndex = 0

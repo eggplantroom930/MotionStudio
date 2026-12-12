@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct TimelineView: View {
     @ObservedObject var model: EditorModel
+    @State private var showingTrim = false
 
     var body: some View {
         let frameCount = model.clip?.frames.timestamps.count ?? 0
@@ -39,6 +40,11 @@ struct TimelineView: View {
                     .accessibilityValue("\(model.currentPreviewSpeed.formatted(.number.precision(.fractionLength(2))))배")
                 }
 
+                Button { showingTrim.toggle() } label: {
+                    Label("자르기", systemImage: "scissors").labelStyle(.iconOnly)
+                        .foregroundStyle(showingTrim || model.trim != nil ? EditorPalette.accent : Color.secondary)
+                }
+
                 Spacer(minLength: 4)
                 if let time = model.currentTime {
                     Text("\(time.seconds.formatted(.number.precision(.fractionLength(3))))초")
@@ -53,6 +59,8 @@ struct TimelineView: View {
             .buttonStyle(.bordered)
             .buttonBorderShape(.roundedRectangle(radius: 8))
 
+            if showingTrim { trimControls }
+
             Slider(value: Binding(
                 get: { Double(model.frameIndex) },
                 set: { model.seek(to: Int($0)) }
@@ -60,6 +68,12 @@ struct TimelineView: View {
             .disabled(frameCount <= 1)
             .accessibilityLabel("프레임 탐색")
             .accessibilityValue("\(frameCount == 0 ? 0 : model.frameIndex + 1) / \(frameCount)")
+
+            if model.trim != nil {
+                let kept = model.keptFrames
+                coverage(start: kept.lowerBound, end: kept.upperBound, lastFrame: lastFrame, lost: false, color: .yellow)
+                    .accessibilityLabel("남길 구간 \(kept.lowerBound + 1)–\(kept.upperBound + 1) 프레임")
+            }
 
             if let result = model.result, let first = result.samples.first, let last = result.samples.last {
                 coverage(start: first.frameIndex, end: last.frameIndex, lastFrame: lastFrame, lost: last.state == .lost)
@@ -74,7 +88,28 @@ struct TimelineView: View {
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(EditorPalette.line).allowsHitTesting(false) }
     }
 
-    private func coverage(start: Int, end: Int, lastFrame: Int, lost: Bool) -> some View {
+    private var trimControls: some View {
+        let range = model.keptFrames
+        return HStack(spacing: 8) {
+            Button("현재 프레임부터", systemImage: "bracket.opening") { model.trimAtPlayhead(start: true) }
+                .keyboardShortcut("i", modifiers: [])
+                .disabled(model.frameIndex > range.upperBound)
+            Button("현재 프레임까지", systemImage: "bracket.closing") { model.trimAtPlayhead(start: false) }
+                .keyboardShortcut("o", modifiers: [])
+                .disabled(model.frameIndex < range.lowerBound)
+            Spacer(minLength: 4)
+            if let duration = model.keptDuration, duration.isNumeric {
+                Text("\(duration.seconds.formatted(.number.precision(.fractionLength(2))))초")
+                    .foregroundStyle(.secondary).monospacedDigit()
+            }
+            Button("초기화", systemImage: "arrow.counterclockwise") { model.clearTrim() }
+                .labelStyle(.iconOnly).disabled(model.trim == nil)
+        }
+        .font(.caption)
+        .buttonStyle(.bordered)
+    }
+
+    private func coverage(start: Int, end: Int, lastFrame: Int, lost: Bool, color: Color = EditorPalette.accent) -> some View {
         GeometryReader { geometry in
             let range = CGFloat(max(1, lastFrame))
             let width = max(0, geometry.size.width - 4)
@@ -82,7 +117,7 @@ struct TimelineView: View {
             let endX = width * CGFloat(end) / range
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.12))
-                Capsule().fill(EditorPalette.accent)
+                Capsule().fill(color)
                     .frame(width: endX - startX + 4).offset(x: startX)
                 if lost {
                     Circle().fill(.red).frame(width: 6, height: 6)

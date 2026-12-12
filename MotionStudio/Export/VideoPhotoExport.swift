@@ -128,7 +128,7 @@ enum VideoPhotoExport {
 
     static func render(
         clip: VideoClip, appearance: Appearance, colorPolicy: ColorPolicy = .original,
-        container: Container = .mov, to destination: URL
+        container: Container = .mov, trim: ClipTrim? = nil, to destination: URL
     ) async throws {
         let inputFormats = try await clip.track.load(.formatDescriptions).map(VideoFormat.init)
         guard let format = inputFormats.first else { throw ExportError.unsupported }
@@ -149,6 +149,13 @@ enum VideoPhotoExport {
             timingTrack: timed?.trackID, retiming: retiming
         )
         if retiming != nil { exporter.audioTimePitchAlgorithm = .spectral }
+        if let trim {
+            let range = trim.timeRange(in: clip)
+            let start = retiming?.targetTime(at: range.start) ?? range.start
+            let end = retiming?.targetTime(at: range.end) ?? range.end
+            guard start.isNumeric, end.isNumeric, end > start else { throw ExportError.timelineChanged }
+            exporter.timeRange = CMTimeRange(start: start, end: end)
+        }
         exporter.outputURL = destination
         exporter.outputFileType = container.fileType
         await withTaskCancellationHandler {
@@ -158,7 +165,7 @@ enum VideoPhotoExport {
         }
         try Task.checkCancellation()
         guard exporter.status == .completed else { throw exporter.error ?? ExportError.failed }
-        try await verify(destination, against: clip, color: color, retiming: retiming)
+        try await verify(destination, against: clip, color: color, retiming: retiming, trim: trim)
     }
 
     static func renderViewport(_ image: CIImage, transform: ViewportTransform, edges: StabilizationEdges) -> CIImage {
@@ -182,7 +189,7 @@ enum VideoPhotoExport {
         return foreground.composited(over: background).cropped(to: extent)
     }
 
-    private static func verify(_ url: URL, against clip: VideoClip, color: ColorTags, retiming: SpeedRetiming?) async throws {
+    private static func verify(_ url: URL, against clip: VideoClip, color: ColorTags, retiming: SpeedRetiming?, trim: ClipTrim?) async throws {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw ExportError.formatChanged
@@ -190,7 +197,20 @@ enum VideoPhotoExport {
         let (size, orientation, range) = try await track.load(.naturalSize, .preferredTransform, .timeRange)
         let outputSize = CGRect(origin: .zero, size: size).applying(orientation).size
         let hasAudio = try await !asset.loadTracks(withMediaType: .audio).isEmpty
-        guard outputSize == clip.geometry.displaySize, hasAudio == clip.metadata.hasAudio else {
+        let expectsAudio: Bool
+        if let trim, clip.metadata.hasAudio {
+            let kept = trim.timeRange(in: clip)
+            var intersectsAudio = false
+            for audio in try await clip.asset.loadTracks(withMediaType: .audio) {
+                let range = try await audio.load(.timeRange)
+                if CMTimeRangeGetIntersection(kept, range).duration > .zero {
+                    intersectsAudio = true
+                    break
+                }
+            }
+            expectsAudio = intersectsAudio
+        } else { expectsAudio = clip.metadata.hasAudio }
+        guard outputSize == clip.geometry.displaySize, !expectsAudio || hasAudio, clip.metadata.hasAudio || !hasAudio else {
             throw ExportError.formatChanged
         }
         let outputFormats = try await track.load(.formatDescriptions).map(VideoFormat.init)
@@ -202,7 +222,9 @@ enum VideoPhotoExport {
             throw ExportError.colorChanged(expected: "8-bit \(color.summary)", actual: actual.isEmpty ? "미표기" : actual)
         }
         let output = try FrameIndex.read(asset: asset, track: track, range: range).timestamps
-        let source = clip.frames.timestamps.map { retiming?.targetTime(at: $0) ?? $0 }
+        let frames = clip.frames.timestamps
+        let keptFrames = trim.map { frames[$0.indices(in: clip.frames)] } ?? frames[...]
+        let source = keptFrames.map { retiming?.targetTime(at: $0) ?? $0 }
         guard output.count == source.count, zip(output, source).allSatisfy({ a, b in
             let actual = CMTimeSubtract(a, output[0])
             let expected = CMTimeSubtract(b, source[0])

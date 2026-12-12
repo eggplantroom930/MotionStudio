@@ -4,6 +4,7 @@ import UIKit
 
 struct ProjectThumbnail: View {
     let project: RecentProject
+    var size = CGSize(width: 108, height: 62)
     @State private var thumbnail: CGImage?
 
     var body: some View {
@@ -14,7 +15,7 @@ struct ProjectThumbnail: View {
                 Rectangle().fill(EditorPalette.surface).overlay { Image(systemName: "film").foregroundStyle(.secondary) }
             }
         }
-        .frame(width: 108, height: 62)
+        .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .accessibilityHidden(true)
         .task(id: project.id) {

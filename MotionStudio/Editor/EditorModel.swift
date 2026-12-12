@@ -34,6 +34,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var pointPicker: PointPicker?
     @Published private(set) var cameraMotion: CameraStabilization?
     @Published private(set) var cameraProgress: TrackingProgress?
+    @Published private(set) var trim: ClipTrim?
     @Published private(set) var isSuggestingSubject = false
     @Published var isCameraStabilizationEnabled = false { didSet { scheduleProjectSave() } }
     @Published var cameraStrength = 1.0 { didSet { scheduleProjectSave() } }
@@ -58,6 +59,14 @@ final class EditorModel: ObservableObject {
     var isBusy: Bool { isTracking || isImporting || plateProgress != nil || cameraProgress != nil || isSavingMovie || isSuggestingSubject }
     var canSelect: Bool { preview != nil && !isPlaying && !isBusy }
     var currentTime: CMTime? { clip?.frames.timestamps[frameIndex] }
+    var keptFrames: ClosedRange<Int> {
+        guard let clip else { return 0...0 }
+        return trim?.indices(in: clip.frames) ?? 0...(clip.frames.timestamps.count - 1)
+    }
+    var keptDuration: CMTime? {
+        guard let clip else { return nil }
+        return (trim ?? ClipTrim(first: 0, last: keptFrames.upperBound)).timeRange(in: clip).duration
+    }
     var selection: CGRect? { subjectSelection?.bounds }
     var selectionTrackingModes: [TrackingMode] {
         selectionShape == .rectangle ? TrackingMode.available : TrackingMode.available.filter { $0 != .vision }
@@ -74,7 +83,7 @@ final class EditorModel: ObservableObject {
         isApproachBalanceEnabled && trackingPreview?.canBalanceApproach == true ? approachBalanceStrength : 0
     }
     var hasMovieEdits: Bool {
-        plateMasks?.hasDetections == true || previewZoom != 1 || effectiveSpeedStrength > 0
+        trim != nil || plateMasks?.hasDetections == true || previewZoom != 1 || effectiveSpeedStrength > 0
             || (trackingPreview != nil && effectiveLockStrength > 0) || (activeCameraMotion != nil && cameraStrength > 0)
     }
     var needsRec709ForMovie: Bool {
@@ -191,6 +200,7 @@ final class EditorModel: ObservableObject {
         cameraMotion = edits.cameraMotion
         isCameraStabilizationEnabled = edits.cameraEnabled ?? false
         cameraStrength = edits.cameraStrength ?? 1
+        trim = edits.trim
         pointPicker = nil
         refreshPlateCover()
     }
@@ -202,7 +212,7 @@ final class EditorModel: ObservableObject {
             masks: plateMasks, cover: plateCover, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
             lockStrength: subjectLockStrength, speedEnabled: isApproachBalanceEnabled, speedStrength: approachBalanceStrength,
             zoom: previewZoom, edges: stabilizationEdges, framing: framing, cameraMotion: cameraMotion,
-            cameraEnabled: isCameraStabilizationEnabled, cameraStrength: cameraStrength
+            cameraEnabled: isCameraStabilizationEnabled, cameraStrength: cameraStrength, trim: trim
         ))
     }
 
@@ -391,6 +401,26 @@ final class EditorModel: ObservableObject {
         scheduleProjectSave()
     }
 
+    func trimAtPlayhead(start: Bool) {
+        guard !isBusy, let clip else { return }
+        pause()
+        let range = keptFrames
+        guard start ? frameIndex <= range.upperBound : frameIndex >= range.lowerBound else { return }
+        let first = start ? frameIndex : range.lowerBound
+        let last = start ? range.upperBound : frameIndex
+        trim = first == 0 && last == clip.frames.timestamps.count - 1 ? nil : ClipTrim(first: first, last: last)
+        status = "남길 프레임 \(first + 1)–\(last + 1)"
+        scheduleProjectSave()
+    }
+
+    func clearTrim() {
+        guard !isBusy else { return }
+        pause()
+        trim = nil
+        status = "영상 전체 구간을 사용합니다."
+        scheduleProjectSave()
+    }
+
     func togglePlayback() {
         if isPlaying {
             pause()
@@ -400,7 +430,10 @@ final class EditorModel: ObservableObject {
         subjectSelection = nil
         correctingFrame = nil
         pointPicker = nil
-        let target = frameIndex == clip.frames.timestamps.count - 1 ? clip.frames.timestamps[0] : currentTime
+        let kept = keptFrames
+        let start = clip.frames.timestamps[kept.lowerBound]
+        let target = kept.contains(frameIndex) && (frameIndex != kept.upperBound || kept.count == 1) ? currentTime : start
+        player.currentItem?.forwardPlaybackEndTime = trim?.timeRange(in: clip).end ?? .invalid
         refreshPlaybackComposition()
         isPlaying = true
         previewTask?.cancel()
@@ -424,6 +457,10 @@ final class EditorModel: ObservableObject {
         guard isPlaying, player.rate > 0, let clip else { return }
         let time = player.currentTime()
         guard time.isNumeric else { return }
+        if let trim, time >= trim.timeRange(in: clip).end {
+            seek(to: keptFrames.upperBound)
+            return
+        }
         let index = clip.frames.index(atOrBefore: time)
         if frameIndex != index { frameIndex = index }
         if player.timeControlStatus == .playing {
@@ -473,7 +510,7 @@ final class EditorModel: ObservableObject {
 
     func playbackEnded(_ notification: Notification) {
         guard isPlaying, let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
-        seek(to: (clip?.frames.timestamps.count ?? 1) - 1)
+        seek(to: keptFrames.upperBound)
     }
 
     func pause() {
@@ -654,6 +691,7 @@ final class EditorModel: ObservableObject {
             lockStrength: effectiveLockStrength, zoom: previewZoom, speedStrength: effectiveSpeedStrength,
             edges: stabilizationEdges, framing: framing, cameraMotion: activeCameraMotion, cameraStrength: cameraStrength
         )
+        let trimmedRange = trim
         saveTask = Task {
             defer {
                 isSavingMovie = false
@@ -667,7 +705,7 @@ final class EditorModel: ObservableObject {
                 } else {
                     delivery = try MovieDelivery(sourceName: clip.metadata.fileName, container: container)
                     try await VideoPhotoExport.render(clip: clip, appearance: appearance, colorPolicy: colorPolicy,
-                                                      container: container, to: delivery.url)
+                                                      container: container, trim: trimmedRange, to: delivery.url)
                 }
                 try Task.checkCancellation()
                 switch destination {

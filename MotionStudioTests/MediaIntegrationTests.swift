@@ -4,6 +4,21 @@ import XCTest
 @testable import MotionStudio
 
 final class MediaIntegrationTests: XCTestCase {
+    func testTrimIncludesBothBoundaryFramesAndKeepsUnevenTiming() async throws {
+        let source = try fixtureURL(named: "uneven-pts")
+        let original = try Data(contentsOf: source)
+        let clip = try await MediaImport.open(source)
+        let out = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let trim = ClipTrim(first: 1, last: 4)
+        try await VideoPhotoExport.render(clip: clip, appearance: .init(plates: nil, cover: .mosaic), trim: trim, to: out)
+        let edited = try await MediaImport.open(out)
+        let relative = edited.frames.timestamps.map { CMTimeSubtract($0, edited.frames.timestamps[0]) }
+        XCTAssertEqual(relative, [0, 2, 3, 7].map { CMTime(value: $0, timescale: 30) })
+        XCTAssertEqual(edited.geometry.displaySize, clip.geometry.displaySize)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
     func testXVYCC5994SupportsExplicitRec709ExportAndKeepsFrameTimes() async throws {
         let clip = try await MediaImport.open(fixtureURL(named: "xvycc-5994"))
         XCTAssertTrue(VideoFormat.isXVYCCTransfer(clip.metadata.transferFunction), "\(clip.metadata.transferFunction ?? "nil")")
@@ -49,6 +64,7 @@ final class MediaIntegrationTests: XCTestCase {
         edited.edits.zoom = 1.4
         edited.edits.edges = .black
         edited.edits.selection = PixelRect(CGRect(x: 0.25, y: 0.2, width: 0.08, height: 0.15))
+        edited.edits.trim = ClipTrim(first: 1, last: 5)
         edited.edits.shapedSelection = SubjectSelection(shape: .diamond, bounds: edited.edits.selection!.rect)
         edited.edits.selectionShape = .diamond
         let updated = try await store.save(id: record.id, snapshot: edited)

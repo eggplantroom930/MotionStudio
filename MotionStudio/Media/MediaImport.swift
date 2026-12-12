@@ -106,7 +106,7 @@ enum MediaImport {
         )
         return VideoClip(
             asset: asset, track: track, source: video,
-            metadata: metadata, geometry: geometry, frames: frames
+            metadata: metadata, geometry: geometry, frames: frames, videoRange: range
         )
     }
 

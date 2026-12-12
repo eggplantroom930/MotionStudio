@@ -43,11 +43,12 @@ struct EditorView: View {
                 workspace
             } else {
                 StudioHome(
-                    identity: identity, hasOpenProject: model.clip != nil, isOpeningProject: model.isImporting,
+                    identity: identity, hasOpenProject: model.clip != nil, isOpeningProject: model.isImporting, projects: model.projects,
                     openPhotos: { pickingPhotoVideo = true }, openFiles: { importing = true },
-                    openPhotoEditor: { editingPhoto = true }, openProjects: { showingProjects = true },
+                    openPhotoEditor: { editingPhoto = true }, openProjects: { showingProjects = true }, openProject: openFromHome,
                     openSettings: { editingIdentity = true }, resumeEditing: { showingEditor = true }
                 )
+                .task { await model.reloadProjects() }
             }
         }
         .background(EditorPalette.background.ignoresSafeArea())
@@ -115,6 +116,10 @@ struct EditorView: View {
             Text(model.errorMessage ?? "")
         }
         .modifier(EditorPlaybackEvents(model: model))
+    }
+
+    private func openFromHome(_ project: RecentProject) {
+        Task { if await model.openProject(project) { showingEditor = true } }
     }
 
     private var workspace: some View {

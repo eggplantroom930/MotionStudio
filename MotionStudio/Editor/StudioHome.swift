@@ -4,10 +4,12 @@ struct StudioHome: View {
     @ObservedObject var identity: StudioIdentity
     let hasOpenProject: Bool
     let isOpeningProject: Bool
+    let projects: [RecentProject]
     let openPhotos: () -> Void
     let openFiles: () -> Void
     let openPhotoEditor: () -> Void
     let openProjects: () -> Void
+    let openProject: (RecentProject) -> Void
     let openSettings: () -> Void
     let resumeEditing: () -> Void
 
@@ -30,6 +32,7 @@ struct StudioHome: View {
                     HStack(spacing: 14) { entries }
                     VStack(spacing: 12) { entries }
                 }
+                previousWorks
                 AppVersionView()
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -57,14 +60,51 @@ struct StudioHome: View {
         } label: {
             card("새 프로젝트", icon: "plus", prominent: true)
         }
-        Button(action: openProjects) {
-            card("이전 프로젝트", icon: "clock.arrow.circlepath")
-        }
-        .buttonStyle(.plain)
         Button(action: openSettings) {
             card("설정", icon: "gearshape")
         }
         .buttonStyle(.plain)
+    }
+
+    private var previousWorks: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("이전 작품").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if !projects.isEmpty { Button("전체 기록", systemImage: "clock.arrow.circlepath", action: openProjects) }
+            }
+            if projects.isEmpty {
+                Text("저장된 프로젝트가 없습니다.").foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 168, maximum: 295), spacing: 12)], spacing: 12) {
+                    ForEach(projects) { project in
+                        Button { openProject(project) } label: { projectCard(project) }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("편집 화면에서 바로 엽니다.")
+                    }
+                }
+            }
+        }
+    }
+
+    private func projectCard(_ project: RecentProject) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            GeometryReader { size in
+                ProjectThumbnail(project: project, size: size.size)
+            }
+            .frame(height: 110)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(project.name).font(.headline).lineLimit(1)
+                Text(project.updatedAt.formatted(.dateTime.year().month().day().hour().minute()))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        }
+        .padding(6)
+        .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 13))
+        .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(EditorPalette.line).allowsHitTesting(false) }
     }
 
     private func card(_ title: String, icon: String, prominent: Bool = false) -> some View {
