@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ipados-${{ github.event_name }}-${{ github.ref }}
+  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ inputs.direct_ipa && '-delivery' || '' }}
   cancel-in-progress: true
 
 jobs:

@@ -4,6 +4,45 @@ import XCTest
 @testable import MotionStudio
 
 final class MediaIntegrationTests: XCTestCase {
+    func testMultipleOriginalsAreCopiedAndRestoredForTheSelectedCut() async throws {
+        let primaryURL = try fixtureURL(named: "uneven-pts")
+        let secondaryURL = try fixtureURL(named: "xvycc-5994")
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let primary = try await MediaImport.open(primaryURL)
+        let secondary = try await MediaImport.open(secondaryURL)
+        let store = ProjectStore(root: root)
+        let project = try await store.create(source: primary.source.url, snapshot: ProjectSnapshot())
+        let record = TimelineSource(clip: secondary)
+        let target = try await store.addMedia(id: project.id, source: secondary.source.url, media: record)
+        let leftRange = ClipTrim(first: 1, last: 3)
+        let rightRange = ClipTrim(first: 12, last: 22)
+        let left = CutSegment(bounds: .entire(primary.frames), trim: leftRange, duration: MediaTimestamp(leftRange.timeRange(in: primary).duration))
+        let right = CutSegment(bounds: .entire(secondary.frames), trim: rightRange, sourceID: record.id,
+                               duration: MediaTimestamp(rightRange.timeRange(in: secondary).duration))
+        var snapshot = ProjectSnapshot(frameIndex: 12, activeCutID: right.id, media: [record], primaryMedia: TimelineSource(clip: primary))
+        snapshot.edits.cuts = [right, left]
+        snapshot.edits.timelineEnabled = true
+        _ = try await store.save(id: project.id, snapshot: snapshot)
+        let (_, restored, original) = try await store.load(id: project.id)
+        XCTAssertEqual(restored, snapshot)
+        XCTAssertEqual(try Data(contentsOf: original), try Data(contentsOf: primaryURL))
+        XCTAssertEqual(try Data(contentsOf: target), try Data(contentsOf: secondaryURL))
+        let resolver = try XCTUnwrap(restored.media?.first { $0.id == restored.edits.cuts?.first?.sourceID })
+        let resolvedURL = try await store.sourceURL(id: project.id, media: resolver)
+        let reopened = try await MediaImport.openProjectMedia(resolvedURL)
+        XCTAssertEqual(reopened.frames.timestamps, secondary.frames.timestamps)
+    }
+
+    func testSixKAnalysisFrameUsesBoundedAspectPreservingProxy() throws {
+        var source: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 6000, 4000, kCVPixelFormatType_32BGRA, nil, &source), kCVReturnSuccess)
+        let proxy = try AnalysisProxy(sourceSize: CGSize(width: 6000, height: 4000), longestEdge: 768)
+        let scaled = try proxy.makeFrame(from: XCTUnwrap(source))
+        XCTAssertEqual(CVPixelBufferGetWidth(scaled), 768)
+        XCTAssertEqual(CVPixelBufferGetHeight(scaled), 512)
+    }
+
     func testExplicitResolutionAndCadenceProduceSelectedRasterAndConstantPTS() async throws {
         let clip = try await MediaImport.open(fixtureURL(named: "uneven-pts"))
         let output = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mov")
