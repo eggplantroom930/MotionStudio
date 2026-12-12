@@ -9,11 +9,11 @@ final class AnalysisProxy {
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let pool: CVPixelBufferPool
 
-    init(sourceSize: CGSize, longestEdge: CGFloat = 960) throws {
+    init(sourceSize: CGSize, longestEdge: CGFloat = 960, rasterSize: CGSize? = nil) throws {
         self.sourceSize = sourceSize
         let ratio = min(1, longestEdge / max(sourceSize.width, sourceSize.height))
-        let width = max(1, Int((sourceSize.width * ratio).rounded()))
-        let height = max(1, Int((sourceSize.height * ratio).rounded()))
+        let width = max(1, Int((rasterSize?.width ?? (sourceSize.width * ratio)).rounded()))
+        let height = max(1, Int((rasterSize?.height ?? (sourceSize.height * ratio)).rounded()))
         size = CGSize(width: width, height: height)
 
         var created: CVPixelBufferPool?

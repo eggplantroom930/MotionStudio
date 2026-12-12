@@ -339,7 +339,8 @@ struct EditorView: View {
             } else if let progress = model.cinematicProgress ?? model.progress ?? model.cameraProgress {
                 HStack {
                     ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
-                        Text("\(model.cinematicStage?.rawValue ?? (model.cameraProgress == nil ? "추적" : "영상 분석")) · \(progress.processed) / \(progress.total) 프레임")
+                        let analyzer = model.cinematicStage == .subject ? model.cinematicAnalyzingEngine?.title : nil
+                        Text("\(analyzer ?? model.cinematicStage?.rawValue ?? (model.cameraProgress == nil ? "추적" : "영상 분석")) · \(progress.processed) / \(progress.total) 프레임")
                     }
                     Button("취소", role: .cancel) {
                         if model.cinematicProgress != nil { model.cancelCinematic() }
@@ -538,10 +539,17 @@ struct EditorView: View {
 
     private var cinematicOutputControls: some View {
         VStack(alignment: .leading, spacing: 13) {
+            if CinematicTracker.available.count > 1 {
+                Picker("추적 모델", selection: $model.cinematicEngine) {
+                    ForEach(CinematicTracker.available) { Text($0.title).tag($0) }
+                }
+                .disabled(model.isBusy)
+            }
             Button(model.cinematic == nil ? "시네마틱 분석" : "다시 분석", systemImage: "sparkles.tv", action: model.analyzeCinematic)
                 .buttonStyle(.borderedProminent)
                 .disabled(model.isBusy || model.clip == nil || !model.canAnalyzeCinematicTarget)
             if let edit = model.cinematic {
+                if let used = edit.trackerUsed { detail("적용된 모델", used.title) }
                 Toggle("시네마틱 적용", isOn: $model.isCinematicEnabled)
                     .disabled(model.isBusy)
                 percentageSlider("최대 확대", value: $model.cinematicZoomLimit, range: CinematicPlan.zoomLimits)

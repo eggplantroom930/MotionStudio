@@ -49,6 +49,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var cinematicSelectionDraft: CinematicSelectionDraft?
     @Published private(set) var cinematicProgress: TrackingProgress?
     @Published private(set) var cinematicStage: CinematicEdit.Stage?
+    @Published private(set) var cinematicAnalyzingEngine: CinematicTracker?
+    @Published var cinematicEngine: CinematicTracker = CinematicTracker.available.first ?? .openCV
     @Published var isCinematicEnabled = false { didSet { scheduleProjectSave() } }
     @Published var cinematicZoomLimit = CinematicPlan.defaultLimit { didSet { scheduleProjectSave() } }
     @Published var cinematicSpeedEnabled = true { didSet { scheduleProjectSave() } }
@@ -750,18 +752,20 @@ final class EditorModel: ObservableObject {
         }
         let sourceTime = clip.frames.timestamps[seedIndex]
         let composition = framing
+        let engine = cinematicEngine
         let analysisFrames = currentCut == nil ? nil : editableFrames
         cinematicStage = .subject
         cinematicProgress = TrackingProgress(processed: 0, total: analysisFrames?.count ?? clip.frames.timestamps.count)
         pointPicker = nil
         cinematicTask = Task {
-            defer { cinematicTask = nil; cinematicProgress = nil; cinematicStage = nil }
+            defer { cinematicTask = nil; cinematicProgress = nil; cinematicStage = nil; cinematicAnalyzingEngine = nil }
             do {
                 let image = seed == nil ? (try? await PreviewFrame.image(in: clip, at: sourceTime)) : nil
                 try Task.checkCancellation()
                 let (edit, motion) = try await CinematicEdit.analyze(clip: clip, startFrame: seedIndex, selection: seed,
                                                                    preview: image, requireSubject: manualTarget != nil,
-                                                                   framing: composition, frames: analysisFrames) { stage, progress in
+                                                                   framing: composition, frames: analysisFrames, engine: engine,
+                                                                   engineProgress: { self.cinematicAnalyzingEngine = $0 }) { stage, progress in
                     self.cinematicStage = stage
                     self.cinematicProgress = progress
                 }

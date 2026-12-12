@@ -27,7 +27,7 @@ jobs:
             upstream: https://github.com/google-deepmind/tapnet.git
             commit: ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
             checkpoint: https://storage.googleapis.com/dm-tapnet/bootstap/bootstapir_checkpoint_v2.pt
-            hash: ''
+            hash: 8493c7a69e02c85b9382fbb3c7b8b539b36bc08ede744b9e99feb739a0129f4b
     steps:
       - uses: actions/checkout@v5
       - uses: actions/cache@v4

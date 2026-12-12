@@ -33,7 +33,8 @@ struct CutSegment: Identifiable, Codable, Equatable {
         if let edit = cinema.edit {
             let anchor = edit.manualTarget?.frameIndex ?? edit.subject?.samples.first?.frameIndex ?? self.bounds.first
             if frames.contains(anchor) {
-                cinema.edit = CinematicEdit(plan: edit.plan, subject: edit.subject?.keepingSeed(in: frames), manualTarget: edit.manualTarget)
+                cinema.edit = CinematicEdit(plan: edit.plan, subject: edit.subject?.keepingSeed(in: frames),
+                                             manualTarget: edit.manualTarget, trackerUsed: edit.trackerUsed)
             } else {
                 cinema.edit = nil
                 cinema.enabled = false

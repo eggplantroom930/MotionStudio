@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      with_ai:
+        description: Package CoTracker3 and TAPIR for noncommercial use
+        type: boolean
+        default: true
       ipad_simulator:
         description: Also run tests on an iPad simulator
         type: boolean
@@ -24,13 +28,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  tracking-models:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.with_ai }}
+    uses: ./.github/workflows/ai-trackers.yml
+
   build:
+    needs: tracking-models
+    if: ${{ always() && !cancelled() && (needs.tracking-models.result == 'success' || needs.tracking-models.result == 'skipped') }}
     runs-on: macos-26
     timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        if: needs.tracking-models.result == 'success'
+        with:
+          pattern: tracker-*
+          merge-multiple: true
+          path: build/ai-models
+      - name: Fetch ONNX Runtime for iPadOS
+        if: needs.tracking-models.result == 'success'
+        run: scripts/ai/fetch-runtime.sh
       - name: Resolve native build tools
         id: native
         run: |
@@ -58,7 +77,11 @@ jobs:
           xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen --version
-          xcodegen generate
+          if test -f build/ai-models/cotracker3.onnx && test -f build/ai-models/tapir.onnx; then
+            xcodegen generate --spec project-ai.yml
+          else
+            xcodegen generate
+          fi
       - name: Build unsigned ARM64 app
         env:
           MOTIONSTUDIO_DISPLAY_NAME: ${{ inputs.app_display_name }}
@@ -71,6 +94,10 @@ jobs:
           test "$(lipo -archs "$app/MotionStudio")" = arm64
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
+          if test -f build/ai-models/tapir.onnx; then
+            test -s "$app/cotracker3.onnx"
+            test -s "$app/tapir.onnx"
+          fi
           scripts/package-ipa.sh "$app" build/MotionStudio.ipa "$MOTIONSTUDIO_DISPLAY_NAME"
           scripts/package-ipa.sh "$app" "$RUNNER_TEMP/display-name-test.ipa" "모션 테스트"
           actual="$(unzip -p "$RUNNER_TEMP/display-name-test.ipa" Payload/MotionStudio.app/Info.plist | plutil -extract CFBundleDisplayName raw -)"
