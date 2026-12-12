@@ -1,9 +1,6 @@
 name: Validate tracking models
 
 on:
-  push:
-    branches: [codex/motionstudio-v2, main]
-    paths: ['scripts/ai/**', '.github/workflows/ai-trackers.yml']
   workflow_dispatch:
   workflow_call:
 

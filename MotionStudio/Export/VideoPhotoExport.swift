@@ -91,7 +91,7 @@ enum VideoPhotoExport {
     }
 
     static func composition(
-        clip: VideoClip, appearance: Appearance, preview: Bool = false, color: ColorTags? = nil,
+        clip: VideoClip, appearance: Appearance, preview: Bool = false, previewQuality: PreviewFrame.Quality = .auto, color: ColorTags? = nil,
         timedAsset: AVAsset? = nil, timingTrack: CMPersistentTrackID? = nil, retiming: SpeedRetiming? = nil
     ) -> AVMutableVideoComposition {
         let frames = clip.frames
@@ -124,7 +124,8 @@ enum VideoPhotoExport {
         composition.renderSize = clip.geometry.displaySize
         composition.sourceTrackIDForFrameTiming = timingTrack ?? clip.track.trackID
         if preview {
-            composition.renderScale = Float(min(1, 960 / max(composition.renderSize.width, composition.renderSize.height)))
+            let edge = previewQuality.edge(for: composition.renderSize, automatic: 960)
+            composition.renderScale = Float(min(1, edge / max(composition.renderSize.width, composition.renderSize.height)))
         }
         if let color {
             composition.colorPrimaries = color.primaries

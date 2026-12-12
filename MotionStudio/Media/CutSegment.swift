@@ -15,6 +15,10 @@ struct CutSegment: Identifiable, Codable, Equatable {
     var trim: ClipTrim
     var tracking: TrackingResult?
     var cinematic = Cinematic()
+    var sourceID: UUID?
+    var duration: MediaTimestamp?
+    var sourceStart: MediaTimestamp?
+    var gapBefore: MediaTimestamp?
 
     func split(before frame: Int) -> (left: Self, right: Self)? {
         guard frame > trim.first, frame <= trim.last else { return nil }
@@ -40,6 +44,7 @@ struct CutSegment: Identifiable, Codable, Equatable {
                 cinema.enabled = false
             }
         }
-        return Self(id: id, bounds: bounds, trim: trim, tracking: tracking, cinematic: cinema)
+        return Self(id: id, bounds: bounds, trim: trim, tracking: tracking, cinematic: cinema, sourceID: sourceID,
+                    gapBefore: id == self.id ? gapBefore : nil)
     }
 }

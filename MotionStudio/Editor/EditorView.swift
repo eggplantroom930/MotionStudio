@@ -22,6 +22,8 @@ struct EditorView: View {
     @StateObject private var model = EditorModel()
     @StateObject private var identity = StudioIdentity()
     @State private var importing = false
+    @State private var importingTimelineMedia = false
+    @State private var cutWorkspace = true
     @State private var pickingPhotoVideo = false
     @State private var photoSelection: PhotosPickerItem?
     @State private var exporting = false
@@ -37,6 +39,7 @@ struct EditorView: View {
     @State private var rec709Target: MovieDestination = .photos
     @State private var rec709Container: VideoPhotoExport.Container = .mov
     @State private var rec709AllCuts = false
+    @State private var rec709Timeline = false
 
     var body: some View {
         Group {
@@ -67,16 +70,21 @@ struct EditorView: View {
         }
         .confirmationDialog("Rec.709 8비트 SDR로 저장", isPresented: $confirmingRec709, titleVisibility: .visible) {
             Button("Rec.709로 계속") {
-                model.deliverMovie(to: rec709Target, original: false, container: rec709Container, colorPolicy: .rec709, allCuts: rec709AllCuts)
+                if rec709Timeline { model.deliverTimeline(to: rec709Target, container: rec709Container, colorPolicy: .rec709) }
+                else { model.deliverMovie(to: rec709Target, original: false, container: rec709Container, colorPolicy: .rec709, allCuts: rec709AllCuts) }
             }
             Button("취소", role: .cancel) { }
         } message: {
             Text("편집본의 비트 심도, HDR 밝기 또는 색이 달라질 수 있습니다. 해상도와 프레임 수는 저장 전에 확인합니다.")
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: importingTimelineMedia) { result in
+            let addingMedia = importingTimelineMedia
+            importingTimelineMedia = false
             switch result {
             case .success(let urls):
-                if let url = urls.first {
+                if addingMedia {
+                    Task { await model.addTimelineMedia(urls) }
+                } else if let url = urls.first {
                     Task {
                         if await model.importVideo({ try await MediaImport.open(url) }) { showingEditor = true }
                     }
@@ -130,18 +138,24 @@ struct EditorView: View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 800 && geometry.size.width > geometry.size.height
             let showsPanel = !fullscreen && showInspector && model.clip != nil
+            let showsMedia = !fullscreen && cutWorkspace && model.clip != nil
             VStack(spacing: 10) {
                 header(compact: geometry.size.width < 590)
-                if wide && showsPanel {
+                if wide {
                     HStack(spacing: 10) {
+                        if showsMedia { mediaBin.frame(width: min(238, max(166, geometry.size.width * 0.20))) }
                         viewer
-                        inspector.frame(width: 302)
+                        if showsPanel && !cutWorkspace { inspector.frame(width: 302) }
                     }
                 } else {
                     viewer.frame(minHeight: 112)
-                    if showsPanel { inspector.frame(height: min(256, geometry.size.height * 0.35)) }
+                    if showsMedia { mediaBin.frame(height: min(136, geometry.size.height * 0.16)) }
+                    else if showsPanel { inspector.frame(height: min(256, geometry.size.height * 0.35)) }
                 }
-                if model.clip != nil { TimelineView(model: model) }
+                if model.clip != nil {
+                    if cutWorkspace && !fullscreen { SequenceTimelineView(model: model) }
+                    TimelineView(model: model, sequenceWorkspace: cutWorkspace)
+                }
                 HStack(alignment: .firstTextBaseline) {
                     Text(model.status)
                         .font(.caption)
@@ -154,6 +168,13 @@ struct EditorView: View {
                 .padding(.horizontal, 4)
             }
             .padding(geometry.size.width < 650 ? 10 : 16)
+        }
+    }
+
+    private var mediaBin: some View {
+        TimelineMediaBin(model: model) {
+            importingTimelineMedia = true
+            importing = true
         }
     }
 
@@ -172,7 +193,7 @@ struct EditorView: View {
                 HStack(spacing: 10) {
                     StudioBadge(icon: identity.icon, image: identity.customImage, size: 38)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(identity.displayName).font(.headline).lineLimit(1)
+                        Text(model.currentProject?.name ?? identity.displayName).font(.headline).lineLimit(1)
                         if let name = model.clip?.metadata.fileName, !compact {
                             Text(name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
@@ -215,6 +236,16 @@ struct EditorView: View {
             }
             .disabled(model.isBusy)
             if model.clip != nil && !fullscreen {
+                Button { cutWorkspace = true; model.cancelCinematicSelection() } label: {
+                    toolbarLabel("컷 편집", icon: "scissors", compact: compact)
+                }
+                .tint(cutWorkspace ? EditorPalette.accent : .secondary)
+                Button { cutWorkspace = false; showInspector = true } label: {
+                    toolbarLabel("카메라 트래킹", icon: "scope", compact: compact)
+                }
+                .tint(cutWorkspace ? .secondary : EditorPalette.accent)
+            }
+            if model.clip != nil && !fullscreen && !cutWorkspace {
                 Button { showInspector.toggle() } label: {
                     Label(showInspector ? "설정 패널 숨기기" : "설정 패널 열기", systemImage: "sidebar.trailing")
                         .labelStyle(.iconOnly)
@@ -258,6 +289,14 @@ struct EditorView: View {
                 }
             }
             if !model.cuts.isEmpty {
+                Menu("전체 타임라인 저장") {
+                    Button("사진 앱 · 고품질 MOV") { exportTimeline(to: .photos, container: .mov) }
+                    Button("파일 앱 · 고품질 MOV") { exportTimeline(to: .files, container: .mov) }
+                    Button("파일 앱 · 고품질 MP4") { exportTimeline(to: .files, container: .mp4) }
+                    Button("파일 앱 · 원본 스트림 복사") { model.deliverTimeline(to: .files, streamCopy: true) }
+                        .disabled(!model.canStreamCopyTimeline)
+                    Button("파일 앱 · Rec.709 호환 MOV") { confirmRec709(to: .files, container: .mov, timeline: true) }
+                }
                 Menu("모든 컷을 개별 영상으로 저장") {
                     Button("사진 앱 · MOV") { exportEdited(to: .photos, container: .mov, allCuts: true) }
                     ForEach(VideoPhotoExport.Container.allCases) { container in
@@ -298,10 +337,16 @@ struct EditorView: View {
         else { model.deliverMovie(to: destination, original: false, container: container, allCuts: allCuts) }
     }
 
-    private func confirmRec709(to destination: MovieDestination, container: VideoPhotoExport.Container, allCuts: Bool = false) {
+    private func exportTimeline(to destination: MovieDestination, container: VideoPhotoExport.Container) {
+        if model.needsRec709ForMovie { confirmRec709(to: destination, container: container, timeline: true) }
+        else { model.deliverTimeline(to: destination, container: container) }
+    }
+
+    private func confirmRec709(to destination: MovieDestination, container: VideoPhotoExport.Container, allCuts: Bool = false, timeline: Bool = false) {
         rec709Target = destination
         rec709Container = container
         rec709AllCuts = allCuts
+        rec709Timeline = timeline
         confirmingRec709 = true
     }
 

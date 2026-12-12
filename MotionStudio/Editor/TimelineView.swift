@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct TimelineView: View {
     @ObservedObject var model: EditorModel
+    var sequenceWorkspace = false
     @State private var showingTrim = false
 
     var body: some View {
@@ -10,25 +11,31 @@ struct TimelineView: View {
         let range = model.editableFrames
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Button { model.seek(to: model.frameIndex - 1) } label: {
+                Button { model.seek(to: model.keptFrames.lowerBound) } label: {
+                    Label("첫 프레임", systemImage: "backward.end").labelStyle(.iconOnly)
+                }
+                Button { model.stepFrame(by: -1) } label: {
                     Label("이전 프레임", systemImage: "backward.frame").labelStyle(.iconOnly)
                 }
                 .keyboardShortcut(.leftArrow, modifiers: [])
-                .disabled(model.frameIndex <= range.lowerBound)
+                .disabled(!model.canStepFrame(by: -1))
 
-                Button(action: model.togglePlayback) {
-                    Label(model.isPlaying ? "일시 정지" : "재생",
-                          systemImage: model.isPlaying ? "pause.fill" : "play.fill")
+                Button(action: sequenceWorkspace ? model.toggleSequencePlayback : model.togglePlayback) {
+                    let playing = model.isPlaying || model.isSequencePlaying
+                    Label(playing ? "일시 정지" : "재생", systemImage: playing ? "pause.fill" : "play.fill")
                     .labelStyle(.iconOnly)
                 }
                 .keyboardShortcut(.space, modifiers: [])
                 .disabled(model.cinematicSelectionDraft != nil)
 
-                Button { model.seek(to: model.frameIndex + 1) } label: {
+                Button { model.stepFrame(by: 1) } label: {
                     Label("다음 프레임", systemImage: "forward.frame").labelStyle(.iconOnly)
                 }
                 .keyboardShortcut(.rightArrow, modifiers: [])
-                .disabled(model.frameIndex >= range.upperBound)
+                .disabled(!model.canStepFrame(by: 1))
+                Button { model.seek(to: model.keptFrames.upperBound) } label: {
+                    Label("마지막 프레임", systemImage: "forward.end").labelStyle(.iconOnly)
+                }
 
                 if model.playbackSubject?.canBalanceApproach == true {
                     Button(action: model.toggleSpeedPreview) {
@@ -43,10 +50,10 @@ struct TimelineView: View {
                     Label("자르기", systemImage: "scissors").labelStyle(.iconOnly)
                         .foregroundStyle(showingTrim || model.trim != nil ? EditorPalette.accent : Color.secondary)
                 }
-                Button("현재 프레임 앞에서 컷 나누기", systemImage: "rectangle.split.2x1", action: model.splitAtPlayhead)
-                    .labelStyle(.iconOnly)
-                    .keyboardShortcut("b", modifiers: [])
-                    .disabled(!model.canSplitAtPlayhead)
+                if !sequenceWorkspace {
+                    Button("현재 프레임 앞에서 컷 나누기", systemImage: "rectangle.split.2x1", action: model.splitAtPlayhead)
+                        .labelStyle(.iconOnly).keyboardShortcut("s", modifiers: []).disabled(!model.canSplitAtPlayhead)
+                }
 
                 Spacer(minLength: 4)
                 if let time = model.currentTime {
@@ -61,8 +68,9 @@ struct TimelineView: View {
             .font(.subheadline.monospacedDigit())
             .buttonStyle(.bordered)
             .buttonBorderShape(.roundedRectangle(radius: 8))
+            .disabled(model.isEnteringTimelineText)
 
-            if !model.cuts.isEmpty { cutStrip }
+            if !model.cuts.isEmpty && !sequenceWorkspace { cutStrip }
             if showingTrim { TrimControls(model: model).id(model.activeCutID) }
 
             Slider(value: Binding(

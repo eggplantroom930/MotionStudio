@@ -27,11 +27,16 @@ struct ProjectSnapshot: Codable, Equatable {
         var cinematicSpeedEnabled: Bool?
         var cinematicTarget: CinematicEdit.Target?
         var cuts: [CutSegment]?
+        var timelineEnabled: Bool?
+        var tailGap: MediaTimestamp?
+        var sourceLooks: [String: TimelineSource.Look]?
     }
 
     var frameIndex = 0
     var edits = Edits()
     var activeCutID: UUID?
+    var media: [TimelineSource]?
+    var primaryMedia: TimelineSource?
 }
 
 struct RecentProject: Codable, Equatable, Identifiable {
@@ -106,6 +111,29 @@ actor ProjectStore {
 
     func previewMedia(id: UUID) throws -> URL {
         try mediaURL(read(RecentProject.self, from: manifestURL(id)))
+    }
+
+    func addMedia(id: UUID, source: URL, media: TimelineSource) throws -> URL {
+        let folder = directory(id).appending(path: "Media", directoryHint: .isDirectory)
+            .appending(path: media.id.uuidString, directoryHint: .isDirectory)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appending(path: source.lastPathComponent)
+        do {
+            let bytes = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            let capacity = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+            if let bytes, let capacity, Int64(bytes) > capacity { throw MediaError.insufficientStorage }
+            try files.copyItem(at: source, to: target)
+            return target
+        } catch {
+            try? files.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    func sourceURL(id: UUID, media: TimelineSource?) throws -> URL {
+        guard let media else { return try previewMedia(id: id) }
+        return directory(id).appending(path: "Media", directoryHint: .isDirectory)
+            .appending(path: media.id.uuidString, directoryHint: .isDirectory).appending(path: media.fileName)
     }
 
     func load(id: UUID, revisionID: UUID? = nil) throws -> (RecentProject, ProjectSnapshot, URL) {

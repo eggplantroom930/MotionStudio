@@ -19,6 +19,8 @@ struct Viewer: View {
             if model.isImporting {
                 ProgressView("영상을 가져오는 중")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.playheadGap != nil {
+                ContentUnavailableView("빈 구간", systemImage: "rectangle.dashed")
             } else if let clip = model.clip {
                 let size = fittedSize(clip.geometry.displaySize, in: geometry.size)
                 let picking = model.cinematicSelectionDraft != nil

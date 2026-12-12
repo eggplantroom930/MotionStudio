@@ -39,6 +39,8 @@ struct TrimControls: View {
         .buttonStyle(.bordered)
         .popover(item: $entering) { boundary in
             frameEntryView(boundary)
+                .onAppear { model.isEnteringTimelineText = true }
+                .onDisappear { model.isEnteringTimelineText = false }
         }
     }
 
@@ -70,7 +72,7 @@ struct TrimControls: View {
             }
             .labelStyle(.iconOnly)
             .keyboardShortcut(isStart ? "i" : "o", modifiers: [])
-            .disabled(!allowed.contains(model.frameIndex))
+            .disabled(model.isEnteringTimelineText || !allowed.contains(model.frameIndex))
         }
         .fixedSize(horizontal: false, vertical: true)
     }
