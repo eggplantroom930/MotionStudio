@@ -34,7 +34,8 @@ jobs:
           command -v cmake >/dev/null || brew install cmake
           command -v ninja >/dev/null || brew install ninja
           printf 'xcode=%s\n' "$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: opencv-device-cache
         with:
           path: build/opencv/iphoneos
           key: opencv-iphoneos-arm64-${{ steps.native.outputs.xcode }}-${{ hashFiles('ThirdParty/opencv.version', 'scripts/build-opencv.sh') }}
@@ -42,7 +43,12 @@ jobs:
         run: |
           set -o pipefail
           scripts/build-opencv.sh iphoneos arm64 | tee build-opencv-device.log
-          lipo -verify_arch arm64 build/opencv/iphoneos/lib/libopencv_video.a
+          test "$(lipo -archs build/opencv/iphoneos/lib/libopencv_video.a)" = arm64
+      - uses: actions/cache/save@v4
+        if: steps.opencv-device-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/opencv/iphoneos
+          key: ${{ steps.opencv-device-cache.outputs.cache-primary-key }}
       - name: Generate Xcode project
         run: |
           xcodebuild -version
@@ -66,7 +72,8 @@ jobs:
           path: build/MotionStudio.ipa
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: opencv-host-cache
         with:
           path: build/opencv/macosx
           key: opencv-macosx-${{ runner.arch }}-${{ steps.native.outputs.xcode }}-${{ hashFiles('ThirdParty/opencv.version', 'scripts/build-opencv.sh') }}
@@ -74,6 +81,11 @@ jobs:
         run: |
           set -o pipefail
           scripts/build-opencv.sh macosx "$(uname -m)" | tee build-opencv-host.log
+      - uses: actions/cache/save@v4
+        if: steps.opencv-host-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/opencv/macosx
+          key: ${{ steps.opencv-host-cache.outputs.cache-primary-key }}
       - name: Run shared media tests on macOS
         timeout-minutes: 5
         run: |
