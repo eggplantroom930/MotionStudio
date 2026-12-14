@@ -47,17 +47,17 @@ enum AIPointTrackingEngine {
     }
 
     static func track(clip: VideoClip, frames: ClosedRange<Int>, selection: SubjectSelection, engine: CinematicTracker,
-                      progress: @MainActor (TrackingProgress) -> Void) async throws -> TrackingResult {
+                      autoRecover: Bool = true, progress: @MainActor (TrackingProgress) -> Void) async throws -> TrackingResult {
         let session = try Session(engine)
         return try await withTaskCancellationHandler {
-            try await run(clip: clip, frames: frames, selection: selection, session: session, progress: progress)
+            try await run(clip: clip, frames: frames, selection: selection, session: session, autoRecover: autoRecover, progress: progress)
         } onCancel: {
             ms_ai_stop(session.handle)
         }
     }
 
     private static func run(clip: VideoClip, frames: ClosedRange<Int>, selection: SubjectSelection, session: Session,
-                            progress: @MainActor (TrackingProgress) -> Void) async throws -> TrackingResult {
+                            autoRecover: Bool, progress: @MainActor (TrackingProgress) -> Void) async throws -> TrackingResult {
         let times = clip.frames.timestamps
         let square = CGSize(width: edge, height: edge)
         let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize, rasterSize: square)
@@ -107,6 +107,10 @@ enum AIPointTrackingEngine {
                 }
                 fits.append(AIMotionFit.fit(matches))
             }
+            if !autoRecover, let loss = fits.firstIndex(where: { $0 == nil }) {
+                predictions.append(contentsOf: fits.prefix(through: loss))
+                break
+            }
             let continuation = nextRead <= frames.upperBound
                 ? ((7...12).reversed().first { fits[$0] != nil } ?? (13...15).first { fits[$0] != nil }) : nil
             if let continuation, let nextAnchor = fits[continuation] {
@@ -122,7 +126,6 @@ enum AIPointTrackingEngine {
             }
             await progress(TrackingProgress(processed: predictions.count, total: frames.count))
         }
-        interpolateShortOcclusions(in: &predictions, timestamps: times, start: frames.lowerBound)
         let samples = makeSamples(predictions, clip: clip, start: frames.lowerBound, outline: outline, corners: corners)
         return TrackingResult(source: clip.metadata, termination: samples.last?.state == .lost ? .targetLost : .endOfClip, samples: samples)
     }
@@ -168,23 +171,6 @@ enum AIPointTrackingEngine {
         }
     }
 
-    private static func interpolateShortOcclusions(in fits: inout [AIMotionFit?], timestamps: [CMTime], start: Int) {
-        var previous = 0
-        for index in fits.indices.dropFirst() {
-            guard let next = fits[index] else { continue }
-            let about = CMTimeSubtract(timestamps[start + index], timestamps[start + previous]).seconds
-            if index > previous + 1, index - previous <= 7, about > 0, about < 0.40, let old = fits[previous] {
-                for gap in (previous + 1)..<index {
-                    let t = CMTimeSubtract(timestamps[start + gap], timestamps[start + previous]).seconds / about
-                    fits[gap] = AIMotionFit(a: old.a + (next.a - old.a) * t, b: old.b + (next.b - old.b) * t,
-                                            tx: old.tx + (next.tx - old.tx) * t, ty: old.ty + (next.ty - old.ty) * t,
-                                            inliers: 0, meanError: 0, confidence: 0)
-                }
-            }
-            previous = index
-        }
-    }
-
     private static func makeSamples(_ fits: [AIMotionFit?], clip: VideoClip, start: Int, outline: [CGPoint], corners: [CGPoint]) -> [TrackSample] {
         let raster = clip.geometry.encodedSize
         func pixel(_ point: CGPoint) -> PixelPoint {
@@ -198,14 +184,14 @@ enum AIPointTrackingEngine {
             guard let fit = fitted, let vertices = geometry, let minX = vertices.map(\.x).min(),
                   let minY = vertices.map(\.y).min(), let maxX = vertices.map(\.x).max(), let maxY = vertices.map(\.y).max() else {
                 samples.append(TrackSample(frameIndex: index, presentationTime: time, state: .lost, bounds: nil, confidence: 0))
-                break
+                continue
             }
             let bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
             let motion = TrackingMotion(corners: corners.map { pixel(fit.apply($0)) },
                                         reprojectionErrorPixels: fit.meanError * max(raster.width, raster.height) / CGFloat(edge),
                                         inlierCount: fit.inliers, candidateCount: points,
                                         rotationDegrees: atan2(fit.b, fit.a) * 180 / .pi, scale: fit.scale,
-                                        reacquired: offset > 0 && fit.confidence > 0 && fits[offset - 1]?.confidence == 0)
+                                        reacquired: offset > 0 && fits[offset - 1] == nil)
             samples.append(TrackSample(frameIndex: index, presentationTime: time, state: offset == 0 ? .seed : .tracked,
                                        bounds: PixelRect(bounds), confidence: offset == 0 ? nil : fit.confidence,
                                        motion: motion, outline: vertices))

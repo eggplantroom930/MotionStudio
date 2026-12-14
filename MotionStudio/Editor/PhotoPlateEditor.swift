@@ -28,8 +28,8 @@ private struct PlatePhoto {
         return Self(original: image, thumbnail: thumbnail, file: file)
     }
 
-    func preview(document: PlateTrackResult) async -> CGImage? {
-        Self.context.createCGImage(render(in: thumbnail, document: document), from: thumbnail.extent)
+    func preview(document: PlateTrackResult, excluding mask: UUID? = nil) async -> CGImage? {
+        Self.context.createCGImage(render(in: thumbnail, document: document, excluding: mask), from: thumbnail.extent)
     }
 
     func scan(model: PrivacyModel, settings: PrivacyAnalysis) async throws -> [PrivacyDetection] {
@@ -50,16 +50,39 @@ private struct PlatePhoto {
                                                  colorSpace: space ?? CGColorSpaceCreateDeviceRGB())
     }
 
-    private func render(in image: CIImage, document: PlateTrackResult) -> CIImage {
-        PlateRedaction.render(image, regions: [], cover: .mosaic, layers: document.layers(at: 0), sourceSize: original.extent.size)
+    private func render(in image: CIImage, document: PlateTrackResult, excluding mask: UUID? = nil) -> CIImage {
+        PlateRedaction.render(image, regions: [], cover: .mosaic, layers: document.layers(at: 0, excluding: mask), sourceSize: original.extent.size)
     }
 }
 
 struct PhotoPlateEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var item: PhotosPickerItem?
+    private struct PickedPhoto: Equatable {
+        let id = UUID()
+        let item: PhotosPickerItem
+    }
+
+    private struct MaskRender: Equatable {
+        let revision: UUID
+        let mask: UUID
+    }
+
+    @State private var pickedItems: [PhotosPickerItem] = []
+    @State private var isPicking = false
+    @State private var openedInitialPicker = false
+    @State private var pendingPhoto: PickedPhoto?
     @State private var photo: PlatePhoto?
     @State private var image: CGImage?
+    @State private var original: CGImage?
+    @State private var revision = UUID()
+    @State private var maskRender: MaskRender?
+    @State private var editImage: CGImage?
+    @State private var inspection = InspectionViewport()
+    @State private var clean = false
+    @State private var magnifying = false
+    @State private var holdingOriginal = false
+    @State private var keyboardOriginal = false
+    @State private var editingMask: UUID?
     @State private var document = PlateTrackResult()
     @State private var selection: UUID?
     @State private var drawing: PrivacyShape.Form?
@@ -74,6 +97,12 @@ struct PhotoPlateEditor: View {
     @State private var undo: [PlateTrackResult] = []
     @State private var redo: [PlateTrackResult] = []
 
+    private var comparing: Bool { holdingOriginal || keyboardOriginal }
+
+    private var requestedMaskRender: MaskRender? {
+        (editingMask ?? selection).map { MaskRender(revision: revision, mask: $0) }
+    }
+
     private var selected: PrivacyMask? { (document.objects ?? []).first { $0.id == selection } }
 
     var body: some View {
@@ -84,9 +113,7 @@ struct PhotoPlateEditor: View {
                 Text("사진 가림 편집").font(.headline)
                 Spacer()
                 Button("AI 모델", systemImage: "cpu") { showingModels = true }.labelStyle(.iconOnly)
-                PhotosPicker(selection: $item, matching: .images, preferredItemEncoding: .current) {
-                    Label("사진 선택", systemImage: "photo.on.rectangle")
-                }
+                Button("사진 선택", systemImage: "photo.on.rectangle") { isPicking = true }
                 .disabled(working)
             }
             if let image {
@@ -120,10 +147,40 @@ struct PhotoPlateEditor: View {
         .sheet(isPresented: $showingModels) {
             PrivacyModelManager(clip: nil, frame: 0, onChange: { modelRevision += 1 })
         }
-        .task(id: item) { if let item { await load(item) } }
-        .task(id: document) {
-            let next = await photo?.preview(document: document)
-            if !Task.isCancelled { image = next }
+        .photosPicker(isPresented: $isPicking, selection: $pickedItems, maxSelectionCount: 1,
+                      selectionBehavior: .continuous, matching: .images, preferredItemEncoding: .current)
+        .onChange(of: pickedItems) { _, items in
+            guard let item = items.first else { return }
+            isPicking = false
+            pendingPhoto = PickedPhoto(item: item)
+            pickedItems.removeAll()
+        }
+        .task {
+            if !openedInitialPicker {
+                openedInitialPicker = true
+                isPicking = true
+            }
+        }
+        .task(id: pendingPhoto) {
+            if let request = pendingPhoto { await load(request) }
+        }
+        .onChange(of: document) { _, _ in revision = UUID() }
+        .task(id: revision) {
+            guard let photo else { return }
+            let next = await photo.preview(document: document)
+            if !Task.isCancelled, let next { image = next }
+        }
+        .task(id: requestedMaskRender) {
+            guard let request = requestedMaskRender, let photo else {
+                maskRender = nil
+                editImage = nil
+                return
+            }
+            let next = await photo.preview(document: document, excluding: request.mask)
+            if !Task.isCancelled, let next {
+                editImage = next
+                maskRender = request
+            }
         }
         .alert("작업 오류", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("확인") { errorMessage = nil }
@@ -141,14 +198,30 @@ struct PhotoPlateEditor: View {
         GeometryReader { geometry in
             let scale = min(geometry.size.width / CGFloat(image.width), geometry.size.height / CGFloat(image.height))
             let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-            Image(decorative: image, scale: 1)
+            let unmasked = editingMask != nil && maskRender == requestedMaskRender ? editImage : nil
+            let displayed = comparing ? original ?? image : unmasked ?? image
+            Image(decorative: displayed, scale: 1)
                 .resizable()
                 .frame(width: size.width, height: size.height)
                 .overlay {
-                    PrivacyCanvas(objects: document.objects ?? [], frame: 0, selection: selection, drawing: drawing,
-                                  size: size, transform: .init(translation: .zero, zoom: 1),
-                                  select: { selection = $0 }, finished: saveShape)
-                        .allowsHitTesting(!working)
+                    if !clean && !comparing {
+                        PrivacyCanvas(objects: document.objects ?? [], frame: 0, selection: selection, drawing: drawing,
+                                      size: size, transform: .init(translation: .zero, zoom: 1),
+                                      select: { selection = $0 }, finished: saveShape, inspecting: magnifying,
+                                      editingMask: { editingMask = $0 })
+                            .allowsHitTesting(!working)
+                    }
+                }
+                .modifier(InspectionGestures(size: size, viewport: $inspection, magnifying: $magnifying,
+                                             showingOriginal: $holdingOriginal, canCompare: !working))
+                .overlay(alignment: .topTrailing) {
+                    InspectionButtons(clean: $clean, viewport: $inspection, keyboardOriginal: $keyboardOriginal)
+                }
+                .overlay(alignment: .topLeading) {
+                    if comparing {
+                        Text("원본").font(.caption.weight(.semibold)).padding(6)
+                            .background(.regularMaterial, in: .capsule).padding(8)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -238,18 +311,24 @@ struct PhotoPlateEditor: View {
         drawing = nil
     }
 
-    private func load(_ item: PhotosPickerItem) async {
+    private func load(_ request: PickedPhoto) async {
         working = true
-        defer { working = false }
+        defer { if pendingPhoto?.id == request.id { working = false } }
         do {
-            guard let picked = try await item.loadTransferable(type: SelectedImage.self) else { throw MediaError.unreadable }
+            guard let picked = try await request.item.loadTransferable(type: SelectedImage.self) else { throw MediaError.unreadable }
             let next = try await PlatePhoto.open(picked.file)
             let clean = PlateTrackResult()
-            let preview = await next.preview(document: clean)
+            guard let preview = await next.preview(document: clean) else { throw MediaError.unreadable }
             try Task.checkCancellation()
+            guard pendingPhoto?.id == request.id else { return }
             photo = next
             document = clean
+            original = preview
             image = preview
+            revision = UUID()
+            inspection = InspectionViewport()
+            keyboardOriginal = false
+            editingMask = nil
             selection = nil
             drawing = nil
             undo = []

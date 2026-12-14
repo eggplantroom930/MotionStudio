@@ -7,6 +7,7 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
     case opticalFlowFast
     case opticalFlowAccurate
     case opticalFlowPlanar
+    case opticalFlowSpatial
 
     var id: Self { self }
 
@@ -16,6 +17,7 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
         case .opticalFlowFast: "OpenCV 고속"
         case .opticalFlowAccurate: "OpenCV 고정밀 다중점"
         case .opticalFlowPlanar: "OpenCV 평면"
+        case .opticalFlowSpatial: "OpenCV 입체 물체 · 자세 변화"
         }
     }
 
@@ -31,7 +33,7 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .vision: 960
         case .opticalFlowFast: 720
-        case .opticalFlowAccurate, .opticalFlowPlanar: 1440
+        case .opticalFlowAccurate, .opticalFlowPlanar, .opticalFlowSpatial: 1440
         }
     }
 
@@ -39,7 +41,7 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .vision:
             return VisionFrameTracker(region: region)
-        case .opticalFlowFast, .opticalFlowAccurate, .opticalFlowPlanar:
+        case .opticalFlowFast, .opticalFlowAccurate, .opticalFlowPlanar, .opticalFlowSpatial:
             #if MOTIONSTUDIO_OPENCV
             return try OpenCVFrameTracker(mode: self, region: region, geometry: geometry, encodedOutline: encodedOutline)
             #else

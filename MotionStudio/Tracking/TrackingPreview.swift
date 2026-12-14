@@ -42,28 +42,49 @@ struct TrackingPreview {
     let lastTime: CMTime
     var firstTime: CMTime { startTime }
     private let keyframes: [Keyframe]
-    private let lossTime: CGFloat?
-    private let approachSpeed: ApproachSpeedCurve?
+    private struct Loss {
+        let time: CGFloat
+        let before: Int
+        let after: Int?
+    }
 
-    var canBalanceApproach: Bool { approachSpeed != nil }
+    private struct SpeedSection {
+        let start: CGFloat
+        let end: CGFloat
+        let curve: ApproachSpeedCurve
+    }
+
+    private let losses: [Loss]
+    private let speedSections: [SpeedSection]
+
+    var canBalanceApproach: Bool { !speedSections.isEmpty }
 
     // Build the motion curve once on the async executor, before playback.
     static func prepare(result: TrackingResult, geometry: VideoGeometry) async throws -> Self {
         let start = result.samples.first?.presentationTime.time ?? .zero
         var recorded: [Keyframe] = []
         var last = start
-        var lossTime: CGFloat?
+        var losses: [Loss] = []
+        var speedSections: [SpeedSection] = []
+        var pendingLoss: CGFloat?
+        var runStart = 0
+        var previousTime = -CGFloat.infinity
         let order = geometry.displayCornerOrder()
         for sample in result.samples {
             try Task.checkCancellation()
             let time = CGFloat(CMTimeSubtract(sample.presentationTime.time, start).seconds)
-            guard time.isFinite, time >= 0, time > (recorded.last?.time ?? -.infinity) else {
-                throw MediaError.invalidFrameTiming
-            }
+            guard time.isFinite, time >= 0, time > previousTime else { throw MediaError.invalidFrameTiming }
+            previousTime = time
             guard let bounds = sample.bounds else {
-                lossTime = time
-                break
+                if pendingLoss == nil, !recorded.isEmpty { pendingLoss = time }
+                continue
             }
+            if let pendingLoss {
+                losses.append(Loss(time: pendingLoss, before: recorded.count - 1, after: recorded.count))
+                try smoothRun(from: runStart, in: &recorded, speeds: &speedSections)
+                runStart = recorded.count
+            }
+            pendingLoss = nil
             let region = geometry.displayRect(fromSourcePixels: bounds.rect)
             let approachSize = (sample.outline ?? sample.motion?.corners).flatMap(Self.polygonSize)
                 .map { CGSize(width: $0, height: $0) }
@@ -80,10 +101,19 @@ struct TrackingPreview {
                                      outline: sample.outline?.map(geometry.displayPoint(fromSourcePixels:)), corners: projected))
             last = sample.presentationTime.time
         }
-        let keyframes = try smooth(recorded)
-        let approachSpeed = ApproachSpeedCurve(samples: keyframes.map { ($0.time, $0.approachSize ?? $0.size) })
-        return Self(startTime: start, lastTime: last, keyframes: keyframes, lossTime: lossTime,
-                    approachSpeed: approachSpeed)
+        if let pendingLoss { losses.append(Loss(time: pendingLoss, before: recorded.count - 1, after: nil)) }
+        try smoothRun(from: runStart, in: &recorded, speeds: &speedSections)
+        return Self(startTime: start, lastTime: last, keyframes: recorded, losses: losses, speedSections: speedSections)
+    }
+
+    private static func smoothRun(from start: Int, in frames: inout [Keyframe], speeds: inout [SpeedSection]) throws {
+        guard frames.indices.contains(start) else { return }
+        let run = try smooth(Array(frames[start...]))
+        frames.replaceSubrange(start..., with: run)
+        if let first = run.first, let last = run.last,
+           let curve = ApproachSpeedCurve(samples: run.map { ($0.time, $0.approachSize ?? $0.size) }) {
+            speeds.append(SpeedSection(start: first.time, end: last.time, curve: curve))
+        }
     }
 
     private static func polygonSize(_ corners: [PixelPoint]) -> CGFloat? {
@@ -95,14 +125,16 @@ struct TrackingPreview {
     }
 
     func playbackRate(at time: CMTime, strength: Double) -> Float {
-        guard time.isNumeric, let approachSpeed else { return 1 }
-        return approachSpeed.rate(at: CGFloat(CMTimeSubtract(time, startTime).seconds), strength: strength)
+        guard time.isNumeric else { return 1 }
+        let elapsed = CGFloat(CMTimeSubtract(time, startTime).seconds)
+        guard let section = speedSections.first(where: { $0.start <= elapsed && elapsed <= $0.end }) else { return 1 }
+        return section.curve.rate(at: elapsed, strength: strength)
     }
 
     func subjectAnchor(at time: CMTime, sourcePoint: CGPoint) -> CGPoint? {
         guard time.isNumeric, !keyframes.isEmpty else { return nil }
         let elapsed = CGFloat(CMTimeSubtract(time, startTime).seconds)
-        guard elapsed >= 0, elapsed < (lossTime ?? .infinity) else { return nil }
+        guard elapsed >= 0, loss(at: elapsed) == nil else { return nil }
         let sample = position(at: elapsed)
         if let local = sample.subjectCoordinates?.unproject(sourcePoint), local.x.isFinite, local.y.isFinite {
             return StabilizationFraming.unitPoint(local)
@@ -125,18 +157,35 @@ struct TrackingPreview {
         let destination = framing.destination(at: time, first: startTime, last: lastTime, original: original, zoom: zoom)
         let anchor = CGPoint(x: 0.5 + (destination.x - 0.5) / zoom, y: 0.5 + (destination.y - 0.5) / zoom)
 
-        if let lossTime, elapsed >= lossTime {
-            let fraction = (elapsed - lossTime) / Self.releaseDuration
-            guard fraction < 1, amount > 0, let last = keyframes.last else { return nil }
+        if let gap = loss(at: elapsed) {
+            guard amount > 0 else { return nil }
+            let before = keyframes[gap.before]
+            let from = correction(for: before, anchor: anchor, amount: amount, cropMargin: cropMargin, framing: framing)
+            if let after = gap.after {
+                let next = keyframes[after]
+                let fraction = (elapsed - before.time) / (next.time - before.time)
+                let weight = fraction * fraction * (3 - 2 * fraction)
+                let to = correction(for: next, anchor: anchor, amount: amount, cropMargin: cropMargin, framing: framing)
+                return Frame(region: nil, translation: CGVector(dx: from.dx + (to.dx - from.dx) * weight,
+                                                                 dy: from.dy + (to.dy - from.dy) * weight))
+            }
+            let fraction = (elapsed - gap.time) / Self.releaseDuration
+            guard fraction < 1 else { return nil }
             let remaining = 1 - fraction * fraction * (3 - 2 * fraction)
-            let end = correction(for: last, anchor: anchor, amount: amount, cropMargin: cropMargin, framing: framing)
-            return Frame(region: nil, translation: CGVector(dx: end.dx * remaining, dy: end.dy * remaining))
+            return Frame(region: nil, translation: CGVector(dx: from.dx * remaining, dy: from.dy * remaining))
         }
 
         let position = position(at: elapsed)
         let offset = correction(for: position, anchor: anchor, amount: amount, cropMargin: cropMargin, framing: framing)
         return Frame(region: position.measuredBounds, translation: offset, outline: position.outline,
                      subjectPoint: position.measuredPoint(framing.subject), destination: destination)
+    }
+
+    private func loss(at elapsed: CGFloat) -> Loss? {
+        losses.first { gap in
+            guard gap.time <= elapsed else { return false }
+            return gap.after.map { elapsed < keyframes[$0].time } ?? true
+        }
     }
 
     private func correction(for frame: Keyframe, anchor: CGPoint, amount: CGFloat, cropMargin: CGFloat,

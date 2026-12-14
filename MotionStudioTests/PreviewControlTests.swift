@@ -5,6 +5,40 @@ import XCTest
 @testable import MotionStudio
 
 final class PreviewControlTests: XCTestCase {
+    func testPinchKeepsTheTouchedPointAndReturnsToFit() {
+        let anchor = CGPoint(x: 0.28, y: 0.71)
+        let enlarged = InspectionViewport().magnified(by: 2.5, at: anchor)
+        XCTAssertEqual(enlarged.scale, 2.5)
+        XCTAssertEqual(anchor.x * enlarged.scale + enlarged.offset.x, anchor.x, accuracy: 0.000001)
+        XCTAssertEqual(anchor.y * enlarged.scale + enlarged.offset.y, anchor.y, accuracy: 0.000001)
+        XCTAssertEqual(enlarged.magnified(by: 0.2, at: anchor), InspectionViewport())
+        XCTAssertEqual(enlarged.magnified(by: .infinity, at: anchor), enlarged)
+        XCTAssertEqual(enlarged.magnified(by: 4, at: anchor).scale, 6)
+    }
+
+    func testRecoveredPreviewResumesWithoutDrawingAGuessedSubjectInTheGap() async throws {
+        let metadata = VideoMetadata(fileName: "gap.mov", width: 400, height: 300, displayWidth: 400, displayHeight: 300,
+                                     durationSeconds: 1, nominalFrameRate: 10, codec: "avc1", bitsPerComponent: 8,
+                                     colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil, hasAudio: false)
+        let geometry = try VideoGeometry(encodedSize: CGSize(width: 400, height: 300), preferredTransform: .identity)
+        func timestamp(_ frame: Int) -> CMTime { CMTime(value: Int64(frame), timescale: 10) }
+        let samples = (0...9).map { index -> TrackSample in
+            let hidden = (3...5).contains(index)
+            let box = CGRect(x: 100 + CGFloat(index) * 6, y: 90, width: 70, height: 55)
+            return TrackSample(frameIndex: index, presentationTime: MediaTimestamp(timestamp(index)),
+                               state: hidden ? .lost : (index == 0 ? .seed : .tracked),
+                               bounds: hidden ? nil : PixelRect(box), confidence: hidden ? 0 : 0.9)
+        }
+        let result = TrackingResult(source: metadata, termination: .endOfClip, samples: samples)
+        let preview = try await TrackingPreview.prepare(result: result, geometry: geometry)
+        XCTAssertEqual(result.recoveredCount, 1)
+        XCTAssertNil(preview.frame(at: timestamp(4), strength: 1)?.region)
+        XCTAssertNil(preview.subjectAnchor(at: timestamp(4), sourcePoint: CGPoint(x: 0.4, y: 0.4)))
+        XCTAssertNotNil(preview.frame(at: timestamp(6), strength: 1)?.region)
+        XCTAssertEqual(preview.lastTime, timestamp(9))
+        XCTAssertEqual(result.subset(in: 4...9)?.samples.first?.frameIndex, 6)
+    }
+
     func testAIMotionFitRejectsOutliersAndKeepsRotationAndScale() throws {
         var samples: [AIMotionFit.Match] = []
         for index in 0..<9 {

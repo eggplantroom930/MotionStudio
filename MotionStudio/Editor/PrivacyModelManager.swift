@@ -182,6 +182,9 @@ struct PrivacyModelManager: View {
                             Picker("시네마틱 포인트 모델", selection: pointModel) {
                                 ForEach(CinematicTracker.available) { Text($0.title).tag($0) }
                             }
+                            ForEach([CinematicTracker.coTracker3, .tapir].filter { !CinematicTracker.available.contains($0) }) { model in
+                                LabeledContent(model.title, value: "가중치 미포함")
+                            }
                         }
                     }
                 }

@@ -70,6 +70,13 @@ enum PreviewFrame {
         }
     }
 
+    static func applyingPrivacy(to original: CGImage, masks: [CGRect], cover: PlateCover, layers: [PrivacyLayer],
+                                sourceSize: CGSize) async throws -> CGImage {
+        guard !masks.isEmpty || !layers.isEmpty else { return original }
+        try Task.checkCancellation()
+        return try rendered(CIImage(cgImage: original), masks: masks, cover: cover, layers: layers, sourceSize: sourceSize)
+    }
+
     private static func rendered(_ source: CIImage, masks: [CGRect], cover: PlateCover, layers: [PrivacyLayer], sourceSize: CGSize) throws -> CGImage {
         let masked = PlateRedaction.render(source, regions: masks, cover: cover, layers: layers, sourceSize: sourceSize)
         guard let image = context.createCGImage(masked, from: source.extent) else { throw MediaError.frameUnavailable }

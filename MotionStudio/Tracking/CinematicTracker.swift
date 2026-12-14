@@ -1,13 +1,14 @@
 import AVFoundation
 
 enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
-    case highest, openCV, coTracker3, tapir
+    case highest, openCV, openCVSpatial, coTracker3, tapir
     var id: Self { self }
 
     var title: String {
         switch self {
         case .highest: "최고 품질 · 자동"
         case .openCV: "OpenCV 고정밀"
+        case .openCVSpatial: "OpenCV 입체 물체 · 자세 변화"
         case .coTracker3: "CoTracker3"
         case .tapir: "TAPIR (BootsTAPIR v2)"
         }
@@ -22,40 +23,55 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
     }
 
     static var available: [Self] {
+        let classical: [Self] = [.highest, .openCV, .openCVSpatial]
         #if MOTIONSTUDIO_AI
-        return [.highest, .openCV] + [Self.coTracker3, .tapir].filter { $0.modelURL != nil }
+        return classical + [Self.coTracker3, .tapir].filter { $0.modelURL != nil }
         #else
-        return [.openCV]
+        return classical
         #endif
     }
 
     var modelURL: URL? { modelName.flatMap { Bundle.main.url(forResource: $0, withExtension: "onnx") } }
 
-    static func analyze(clip: VideoClip, start: Int, end: Int, selection: SubjectSelection, requested: Self,
+    static func analyze(clip: VideoClip, start: Int, end: Int, selection: SubjectSelection, requested: Self, autoRecover: Bool = false,
                         progress: @MainActor (Self, TrackingProgress) -> Void) async throws -> (TrackingResult, Self) {
         #if MOTIONSTUDIO_AI
         if requested.modelName != nil {
-            return (try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection, engine: requested) {
+            return (try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection,
+                                                         engine: requested, autoRecover: autoRecover) {
                 progress(requested, $0)
             }, requested)
         }
+        #else
+        if requested.modelName != nil { throw TrackingBackendError.unavailable }
         #endif
-        var best = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection.bounds,
-                                                  displayOutline: selection.trackingOutline, mode: .opticalFlowAccurate, through: end) {
-            progress(.openCV, $0)
+        func classical(_ candidate: Self) async throws -> TrackingResult {
+            let mode: TrackingMode = candidate == .openCVSpatial ? .opticalFlowSpatial : .opticalFlowAccurate
+            return try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection.bounds,
+                                                  displayOutline: selection.trackingOutline, mode: mode, through: end,
+                                                  autoRecover: autoRecover) { progress(candidate, $0) }
         }
-        var engine = Self.openCV
+
+        var engine: Self = requested == .openCVSpatial ? .openCVSpatial : .openCV
+        var best = try await classical(engine)
+        guard requested == .highest, best.termination == .targetLost || isUnstable(best) else { return (best, engine) }
+
+        if TrackingMode.available.contains(.opticalFlowSpatial) {
+            let candidate = try await classical(.openCVSpatial)
+            if improves(candidate, on: best) { best = candidate; engine = .openCVSpatial }
+        }
         #if MOTIONSTUDIO_AI
-        if requested == .highest, best.termination == .targetLost || isUnstable(best) {
+        if best.termination == .targetLost || isUnstable(best) {
             for candidate in [Self.coTracker3, .tapir] where candidate.modelURL != nil {
                 try Task.checkCancellation()
                 do {
                     let alternative = try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection,
-                                                                           engine: candidate) { progress(candidate, $0) }
+                                                                           engine: candidate, autoRecover: autoRecover) {
+                        progress(candidate, $0)
+                    }
                     if improves(alternative, on: best) { best = alternative; engine = candidate }
                 } catch {
                     try Task.checkCancellation()
-                    // Automatic mode still has the validated classical result if a model cannot run.
                 }
             }
         }

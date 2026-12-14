@@ -11,6 +11,7 @@ struct ProjectSnapshot: Codable, Equatable {
         var cover: PlateCover = .mosaic
         var privacyAnalysis: PrivacyAnalysis?
         var trackingMode: TrackingMode = .vision
+        var autoRecoverSubject: Bool?
         var lockEnabled = true
         var lockStrength = 1.0
         var speedEnabled = false

@@ -25,7 +25,7 @@ struct CinematicEdit: Codable, Equatable {
 
     static func analyze(clip: VideoClip, startFrame: Int, selection: SubjectSelection?, preview: CGImage?, requireSubject: Bool = false,
                         framing: StabilizationFraming, frames frameRange: ClosedRange<Int>? = nil,
-                        engine: CinematicTracker = .openCV,
+                        engine: CinematicTracker = .openCV, autoRecover: Bool = false,
                         engineProgress: @MainActor (CinematicTracker) -> Void = { _ in },
                         progress: @MainActor (Stage, TrackingProgress) -> Void) async throws -> (Self, TrackingPreview?) {
         let frames = frameRange ?? 0...(clip.frames.timestamps.count - 1)
@@ -43,7 +43,7 @@ struct CinematicEdit: Codable, Equatable {
         try Task.checkCancellation()
         if let target, available > 1 {
             let (tracked, used) = try await CinematicTracker.analyze(clip: clip, start: startFrame, end: frames.upperBound,
-                                                                    selection: target, requested: engine) { backend, value in
+                                                                    selection: target, requested: engine, autoRecover: autoRecover) { backend, value in
                 engineProgress(backend)
                 progress(.subject, value)
             }

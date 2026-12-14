@@ -13,6 +13,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var clip: VideoClip?
     @Published private(set) var frameIndex = 0
     @Published private(set) var preview: CGImage?
+    @Published private(set) var originalPreview: CGImage?
     @Published private(set) var previewLoading = false
     @Published private(set) var previewError: String?
     @Published private(set) var subjectSelection: SubjectSelection?
@@ -39,6 +40,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var isPlaying = false
     @Published var isSubjectLockEnabled = true { didSet { scheduleProjectSave() } }
     @Published var trackingMode: TrackingMode = .vision { didSet { scheduleProjectSave() } }
+    @Published var autoRecoverSubject = false { didSet { scheduleProjectSave() } }
     @Published var subjectLockStrength = 1.0 { didSet { scheduleProjectSave() } }
     @Published var isApproachBalanceEnabled = false { didSet { scheduleProjectSave() } }
     @Published var approachBalanceStrength = 1.0 { didSet { scheduleProjectSave() } }
@@ -96,8 +98,22 @@ final class EditorModel: ObservableObject {
     private var cameraTask: Task<Void, Never>?
     private var cinematicTask: Task<Void, Never>?
     private var cinematicTracking: TrackingPreview?
-    private let previewCache: NSCache<NSNumber, CGImage> = {
-        let cache = NSCache<NSNumber, CGImage>()
+    private final class CachedPreview {
+        let original: CGImage
+        let edited: CGImage
+
+        init(original: CGImage, edited: CGImage) {
+            self.original = original
+            self.edited = edited
+        }
+
+        var bytes: Int {
+            original.bytesPerRow * original.height + (original === edited ? 0 : edited.bytesPerRow * edited.height)
+        }
+    }
+
+    private let previewCache: NSCache<NSNumber, CachedPreview> = {
+        let cache = NSCache<NSNumber, CachedPreview>()
         cache.countLimit = 8
         cache.totalCostLimit = 24 * 1024 * 1024
         return cache
@@ -330,6 +346,7 @@ final class EditorModel: ObservableObject {
         plateMasks = look?.masks ?? edits.masks
         plateCover = edits.cover
         trackingMode = edits.trackingMode
+        autoRecoverSubject = edits.autoRecoverSubject ?? false
         normalizeTrackingMode()
         isSubjectLockEnabled = edits.lockEnabled
         subjectLockStrength = edits.lockStrength
@@ -357,7 +374,8 @@ final class EditorModel: ObservableObject {
         ProjectSnapshot(frameIndex: frameIndex, edits: .init(
             selection: selection.map(PixelRect.init), shapedSelection: subjectSelection, selectionShape: selectionShape,
             correctingFrame: correctingFrame, tracking: cuts.isEmpty ? result : nil,
-            masks: plateMasks, cover: plateCover, privacyAnalysis: privacySettings, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
+            masks: plateMasks, cover: plateCover, privacyAnalysis: privacySettings, trackingMode: trackingMode,
+            autoRecoverSubject: autoRecoverSubject, lockEnabled: isSubjectLockEnabled,
             lockStrength: subjectLockStrength, speedEnabled: isApproachBalanceEnabled, speedStrength: approachBalanceStrength,
             zoom: previewZoom, edges: stabilizationEdges, framing: framing, cameraMotion: cameraMotion,
             cameraEnabled: isCameraStabilizationEnabled, cameraStrength: cameraStrength, trim: cuts.isEmpty ? trim : nil,
@@ -447,7 +465,7 @@ final class EditorModel: ObservableObject {
     }
 
     func suggestSubject() async {
-        guard canSelect, let preview else { return }
+        guard canSelect, let preview = originalPreview ?? preview else { return }
         isSuggestingSubject = true
         defer { isSuggestingSubject = false }
         do {
@@ -1188,6 +1206,7 @@ final class EditorModel: ObservableObject {
         let sourceTime = clip.frames.timestamps[seedIndex]
         let composition = framing
         let engine = cinematicEngine
+        let recover = autoRecoverSubject
         let analysisFrames = currentCut == nil ? nil : kept
         cinematicStage = .subject
         cinematicProgress = TrackingProgress(processed: 0, total: analysisFrames?.count ?? clip.frames.timestamps.count)
@@ -1199,7 +1218,7 @@ final class EditorModel: ObservableObject {
                 try Task.checkCancellation()
                 let (edit, motion) = try await CinematicEdit.analyze(clip: clip, startFrame: seedIndex, selection: seed,
                                                                    preview: image, requireSubject: manualTarget != nil,
-                                                                   framing: composition, frames: analysisFrames, engine: engine,
+                                                                   framing: composition, frames: analysisFrames, engine: engine, autoRecover: recover,
                                                                    engineProgress: { self.cinematicAnalyzingEngine = $0 }) { stage, progress in
                     self.cinematicStage = stage
                     self.cinematicProgress = progress
@@ -1261,11 +1280,13 @@ final class EditorModel: ObservableObject {
         guard let clip, let currentTime else { return }
         let key = NSNumber(value: frameIndex)
         if let cached = previewCache.object(forKey: key) {
-            preview = cached
+            originalPreview = cached.original
+            preview = cached.edited
             previewLoading = false
             return
         }
         preview = nil
+        originalPreview = nil
         let masks = plateMasks?.masks(at: frameIndex) ?? []
         let layers = plateMasks?.layers(at: frameIndex) ?? []
         let cover = plateCover
@@ -1274,10 +1295,14 @@ final class EditorModel: ObservableObject {
         previewTask = Task {
             do {
                 if coalesce { try await Task.sleep(for: .milliseconds(35)) }
-                let image = try await PreviewFrame.image(in: clip, at: currentTime, masks: masks, cover: cover, quality: quality, layers: layers)
+                let original = try await PreviewFrame.image(in: clip, at: currentTime, quality: quality)
+                let edited = try await PreviewFrame.applyingPrivacy(to: original, masks: masks, cover: cover, layers: layers,
+                                                                  sourceSize: clip.geometry.displaySize)
                 guard !Task.isCancelled else { return }
-                previewCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
-                preview = image
+                let images = CachedPreview(original: original, edited: edited)
+                previewCache.setObject(images, forKey: key, cost: images.bytes)
+                originalPreview = original
+                preview = edited
             } catch {
                 guard !Task.isCancelled else { return }
                 previewError = error.localizedDescription
@@ -1288,9 +1313,35 @@ final class EditorModel: ObservableObject {
 
     func beginTracking() {
         guard canSelect, let clip, let subjectSelection else { return }
-        let start = frameIndex
+        trackSubject(clip: clip, region: subjectSelection, start: frameIndex,
+                     prefix: correctingFrame == frameIndex ? result : nil)
+    }
+
+    private var extensionAnchor: TrackSample? {
+        guard autoRecoverSubject, let result, result.termination == .targetLost else { return nil }
+        let range = editableFrames
+        let confirmed = result.samples.reversed().filter { $0.bounds != nil && range.contains($0.frameIndex) }
+        return confirmed.prefix(18).first { ($0.confidence ?? 1) >= 0.60 } ?? confirmed.first
+    }
+
+    var canExtendSubjectTracking: Bool {
+        !isBusy && !isPlaying && hasTimelineSelection && playheadGap == nil && extensionAnchor != nil
+    }
+
+    func extendSubjectTracking() {
+        guard canExtendSubjectTracking, let clip, let result, let anchor = extensionAnchor, let bounds = anchor.bounds else { return }
+        let displayRect = clip.geometry.displayRect(fromSourcePixels: bounds.rect).intersection(ViewportTransform.bounds)
+        guard !displayRect.isEmpty else { return }
+        let region = anchor.outline
+            .flatMap { SubjectSelection(trackedOutline: $0.map(clip.geometry.displayPoint(fromSourcePixels:))) }
+            ?? SubjectSelection(shape: .rectangle, bounds: displayRect)
+        trackSubject(clip: clip, region: region, start: anchor.frameIndex, prefix: result, extending: true)
+    }
+
+    private func trackSubject(clip: VideoClip, region: SubjectSelection, start: Int,
+                              prefix: TrackingResult?, extending: Bool = false) {
         let mode = trackingMode
-        let prefix = correctingFrame == start ? result : nil
+        let recover = autoRecoverSubject
         let last = editableFrames.upperBound
         progress = TrackingProgress(processed: 0, total: last - start + 1)
         status = "선택 영역을 분석하는 중입니다."
@@ -1300,9 +1351,16 @@ final class EditorModel: ObservableObject {
                 trackingTask = nil
             }
             do {
-                let tracked = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: subjectSelection.bounds,
-                                                              displayOutline: subjectSelection.trackingOutline, mode: mode, through: last) {
+                let tracked = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: region.bounds,
+                                                              displayOutline: region.trackingOutline, mode: mode, through: last,
+                                                              autoRecover: recover) {
                     self.progress = $0
+                }
+                if extending, let prefix,
+                   (tracked.samples.last(where: { $0.bounds != nil })?.frameIndex ?? start)
+                    <= (prefix.samples.last(where: { $0.bounds != nil })?.frameIndex ?? start) {
+                    status = "같은 피사체를 다시 확인하지 못했습니다. 기존 추적을 보존했습니다."
+                    return
                 }
                 let next = prefix?.replacingSuffix(with: tracked) ?? tracked
                 let motion = try await TrackingPreview.prepare(result: next, geometry: clip.geometry)
@@ -1312,7 +1370,10 @@ final class EditorModel: ObservableObject {
                 self.subjectSelection = nil
                 correctingFrame = nil
                 scheduleProjectSave()
-                if prefix != nil, tracked.termination == .endOfClip {
+                if tracked.recoveredCount > 0 {
+                    let end = tracked.termination == .targetLost ? " · 마지막 미추적 구간을 확인하세요." : ""
+                    status = "피사체를 \(tracked.recoveredCount)회 다시 찾아 추적을 이어갔습니다.\(end)"
+                } else if prefix != nil, tracked.termination == .endOfClip {
                     status = "수정 프레임부터 다시 추적했습니다."
                 } else if tracked.samples.count == 1 {
                     status = "선택한 시점 이후에 추적할 프레임이 없습니다."

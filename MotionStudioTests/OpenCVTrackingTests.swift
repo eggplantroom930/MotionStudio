@@ -11,7 +11,9 @@ final class OpenCVTrackingTests: XCTestCase {
     func testBundledCinematicModelsTrackAVFoundationFrames() async throws {
         let clip = try await openFixture("opencv-motion")
         let selection = SubjectSelection(shape: .rectangle, bounds: seedRegion)
-        for engine in [CinematicTracker.coTracker3, .tapir] {
+        let engines = [CinematicTracker.coTracker3, .tapir].filter { $0.modelURL != nil }
+        guard !engines.isEmpty else { throw XCTSkip("This build did not package point tracker checkpoints.") }
+        for engine in engines {
             let result = try await AIPointTrackingEngine.track(clip: clip, frames: 0...12, selection: selection, engine: engine) { _ in }
             XCTAssertEqual(result.samples.first?.presentationTime, MediaTimestamp(clip.frames.timestamps[0]), engine.title)
             XCTAssertGreaterThanOrEqual(result.samples.filter { $0.state == .tracked }.count, 9, engine.title)
@@ -87,6 +89,24 @@ final class OpenCVTrackingTests: XCTestCase {
             XCTAssertNil(lost.bounds, mode.title)
             XCTAssertEqual(lost.presentationTime, MediaTimestamp(clip.frames.timestamps[13]), mode.title)
         }
+    }
+
+    func testAutoRecoveryPreservesLostFramesAndRejoinsTheSameTarget() async throws {
+        let clip = try await openFixture("opencv-occlusion")
+        let paused = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion,
+                                                    mode: .opticalFlowSpatial, autoRecover: false) { _ in }
+        XCTAssertEqual(paused.samples.last?.frameIndex, 13)
+        XCTAssertEqual(paused.termination, .targetLost)
+
+        let recovered = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion,
+                                                       mode: .opticalFlowSpatial, autoRecover: true) { _ in }
+        XCTAssertEqual(recovered.termination, .endOfClip)
+        XCTAssertEqual(recovered.recoveredCount, 1)
+        XCTAssertEqual(recovered.samples.map(\.presentationTime), clip.frames.timestamps.map(MediaTimestamp.init))
+        for index in 13...15 { XCTAssertNil(recovered.sample(at: index)?.bounds) }
+        let finale = try XCTUnwrap(recovered.sample(at: 25)?.bounds).rect
+        XCTAssertEqual(finale.midX, 122 + 25 * 1.35, accuracy: 7)
+        XCTAssertEqual(finale.midY, 88 + 25 * 0.73, accuracy: 7)
     }
 
     func testCameraStabilizationReducesShakeWithoutStoppingThePan() async throws {

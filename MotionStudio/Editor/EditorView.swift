@@ -494,6 +494,8 @@ struct EditorView: View {
                 ForEach(model.selectionTrackingModes) { mode in Text(mode.title).tag(mode) }
             }
             .disabled(model.isBusy)
+            Toggle("놓친 피사체 자동으로 다시 찾기", isOn: $model.autoRecoverSubject)
+                .disabled(model.isBusy)
             Button(model.isSuggestingSubject ? "추천 영역을 찾는 중" : "AI 피사체 추천", systemImage: "sparkles") {
                 Task { await model.suggestSubject() }
             }
@@ -512,6 +514,10 @@ struct EditorView: View {
 
             if model.selection != nil { selectionControls }
             if model.selection == nil, model.result != nil {
+                if model.canExtendSubjectTracking {
+                    Button("같은 피사체 찾아 추적 연장", systemImage: "arrow.clockwise", action: model.extendSubjectTracking)
+                        .buttonStyle(.bordered)
+                }
                 Button("영역 다시 조정", action: model.editTrackedRegion)
                     .buttonStyle(.bordered)
                     .disabled(!model.canSelect)
@@ -642,6 +648,8 @@ struct EditorView: View {
                 }
                 .disabled(model.isBusy)
             }
+            Toggle("놓친 피사체 자동으로 다시 찾기", isOn: $model.autoRecoverSubject)
+                .disabled(model.isBusy)
             Button(model.cinematic == nil ? "시네마틱 분석" : "다시 분석", systemImage: "sparkles.tv", action: model.analyzeCinematic)
                 .buttonStyle(.borderedProminent)
                 .disabled(model.isBusy || model.clip == nil || !model.canAnalyzeCinematicTarget)

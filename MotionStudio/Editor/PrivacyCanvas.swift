@@ -13,12 +13,16 @@ struct PrivacyCanvas: View {
     let transform: ViewportTransform
     let select: (UUID) -> Void
     let finished: (PrivacyShape) -> Void
+    var inspecting = false
+    var editingMask: (UUID?) -> Void = { _ in }
 
     @State private var draft: PrivacyShape?
     @State private var drawnPoints: [CGPoint] = []
     @State private var vertex: Int?
     @State private var draggingObject: UUID?
     @State private var began = false
+    @State private var interrupted = false
+    @GestureState private var dragging = false
 
     var body: some View {
         ZStack {
@@ -29,12 +33,24 @@ struct PrivacyCanvas: View {
                 }
             }
             if draggingObject == nil, let draft { outline(draft, selected: true, locked: false) }
-            Color.clear.contentShape(Rectangle()).gesture(gesture)
+            Color.clear.contentShape(Rectangle())
+                .gesture(gesture)
+                .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                    guard !inspecting, drawing == nil, let mask = object(at: sourcePoint(tap.location)) else { return }
+                    select(mask.id)
+                })
                 .accessibilityHidden(true)
         }
         .frame(width: size.width, height: size.height)
         .onChange(of: frame) { reset() }
         .onChange(of: drawing) { reset() }
+        .onChange(of: inspecting) { _, active in
+            if active { interrupted = dragging; reset() }
+        }
+        .onChange(of: dragging) { _, active in
+            if !active { interrupted = false; reset() }
+        }
+        .onDisappear { reset() }
     }
 
     private func outline(_ shape: PrivacyShape, selected: Bool, locked: Bool) -> some View {
@@ -54,8 +70,11 @@ struct PrivacyCanvas: View {
     }
 
     private var gesture: some Gesture {
-        DragGesture(minimumDistance: 0)
+        DragGesture(minimumDistance: 3)
+            .updating($dragging) { _, state, _ in state = true }
             .onChanged { value in
+                if inspecting { interrupted = true; return }
+                guard !interrupted else { return }
                 let origin = sourcePoint(value.startLocation)
                 let point = sourcePoint(value.location)
                 if !began {
@@ -66,14 +85,14 @@ struct PrivacyCanvas: View {
                            let handle = closestHandle(at: value.startLocation, in: shape), !chosen.locked {
                             draggingObject = chosen.id
                             vertex = handle
-                        } else if let matched = objects.reversed().first(where: { mask in
-                            guard let shape = mask.sample(at: frame)?.shape else { return false }
-                            return shape.path { $0 }.contains(origin, using: .evenOdd)
-                        }) {
+                        } else if let matched = object(at: origin) {
                             select(matched.id)
                             if !matched.locked { draggingObject = matched.id }
                         }
                     }
+                }
+                if hypot(value.translation.width, value.translation.height) >= 3, let draggingObject {
+                    editingMask(draggingObject)
                 }
                 if let form = drawing {
                     if form == .freehand || form == .brush {
@@ -101,11 +120,20 @@ struct PrivacyCanvas: View {
                 }
             }
             .onEnded { value in
-                if hypot(value.translation.width, value.translation.height) >= 3, let draft, draft.isDrawable {
+                if !inspecting, !interrupted, hypot(value.translation.width, value.translation.height) >= 3,
+                   let draft, draft.isDrawable {
                     finished(draft)
                 }
                 reset()
+                interrupted = false
             }
+    }
+
+    private func object(at point: CGPoint) -> PrivacyMask? {
+        objects.reversed().first { mask in
+            guard mask.enabled || mask.id == selection, let shape = mask.sample(at: frame)?.shape else { return false }
+            return shape.path { $0 }.contains(point, using: .evenOdd)
+        }
     }
 
     private func closestHandle(at point: CGPoint, in shape: PrivacyShape) -> Int? {
@@ -135,6 +163,7 @@ struct PrivacyCanvas: View {
         vertex = nil
         draggingObject = nil
         began = false
+        editingMask(nil)
     }
 }
 

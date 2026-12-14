@@ -269,9 +269,9 @@ struct PlateTrackResult: Codable, Equatable {
         regions.indices.contains(index) ? regions[index] : []
     }
 
-    func layers(at frame: Int) -> [PrivacyLayer] {
+    func layers(at frame: Int, excluding hidden: UUID? = nil) -> [PrivacyLayer] {
         (objects ?? []).compactMap { mask in
-            guard mask.enabled, let sample = mask.sample(at: frame), let shape = sample.shape, shape.isDrawable else { return nil }
+            guard mask.enabled, mask.id != hidden, let sample = mask.sample(at: frame), let shape = sample.shape, shape.isDrawable else { return nil }
             return PrivacyLayer(shape: shape, effect: sample.effect ?? mask.effect, inverted: mask.inverted)
         }
     }

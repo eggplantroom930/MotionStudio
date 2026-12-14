@@ -13,6 +13,7 @@ struct PlayerSurface: UIViewRepresentable {
     let cameraStrength: Double
     let cinematicPlan: CinematicPlan?
     let cinematicZoomLimit: CGFloat
+    var showOutlines = true
 
     func makeUIView(context: Context) -> PlayerView {
         PlayerView(frame: .zero)
@@ -21,7 +22,7 @@ struct PlayerSurface: UIViewRepresentable {
     func updateUIView(_ view: PlayerView, context: Context) {
         view.configure(player: player, tracking: tracking, strength: strength, viewport: viewport,
                        compositesViewport: compositesViewport, framing: framing, cameraMotion: cameraMotion,
-                       cameraStrength: cameraStrength, cinematicPlan: cinematicPlan, cinematicZoomLimit: cinematicZoomLimit)
+                       cameraStrength: cameraStrength, cinematicPlan: cinematicPlan, cinematicZoomLimit: cinematicZoomLimit, showOutlines: showOutlines)
     }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
@@ -40,6 +41,7 @@ struct PlayerSurface: UIViewRepresentable {
         private var cameraMotion: CameraStabilization?
         private var cameraStrength = 1.0
         private var cinematicPlan: CinematicPlan?
+        private var showsOutlines = true
         private var cinematicZoomLimit: CGFloat = CinematicPlan.defaultLimit
 
         override init(frame: CGRect) {
@@ -61,7 +63,8 @@ struct PlayerSurface: UIViewRepresentable {
 
         func configure(player: AVPlayer, tracking: TrackingPreview?, strength: Double, viewport: StabilizationViewport,
                        compositesViewport: Bool, framing: StabilizationFraming, cameraMotion: CameraStabilization?,
-                       cameraStrength: Double, cinematicPlan: CinematicPlan?, cinematicZoomLimit: CGFloat) {
+                       cameraStrength: Double, cinematicPlan: CinematicPlan?, cinematicZoomLimit: CGFloat,
+                       showOutlines: Bool) {
             if playerLayer.player !== player { playerLayer.player = player }
             self.tracking = tracking
             self.strength = strength
@@ -72,8 +75,9 @@ struct PlayerSurface: UIViewRepresentable {
             self.cameraStrength = cameraStrength
             self.cinematicPlan = cinematicPlan
             self.cinematicZoomLimit = cinematicZoomLimit
+            showsOutlines = showOutlines
             updateDisplayLink()
-            if displayLink == nil { updateTracking() }
+            updateTracking()
         }
 
         override func layoutSubviews() {
@@ -128,7 +132,7 @@ struct PlayerSurface: UIViewRepresentable {
             let transform = compositesViewport ? CGAffineTransform.identity : position.centered(in: videoRect.size)
             if playerLayer.affineTransform() != transform { playerLayer.setAffineTransform(transform) }
 
-            guard let region = frame?.region.map(position.visibleRegion) else {
+            guard showsOutlines, let region = frame?.region.map(position.visibleRegion) else {
                 regionLayer.isHidden = true
                 return
             }

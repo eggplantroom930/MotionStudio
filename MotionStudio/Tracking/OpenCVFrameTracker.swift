@@ -16,6 +16,7 @@ final class OpenCVFrameTracker: FrameTracking {
         case .opticalFlowFast: nativeMode = 0
         case .opticalFlowAccurate: nativeMode = 1
         case .opticalFlowPlanar: nativeMode = 2
+        case .opticalFlowSpatial: nativeMode = 3
         case .vision: throw TrackingBackendError.unavailable
         }
         guard let tracker = ms_cv_tracker_create(nativeMode, region.minX, 1 - region.maxY, region.width, region.height) else {

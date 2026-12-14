@@ -10,8 +10,10 @@ targets:
     sources:
       - path: build/ai-models/cotracker3.onnx
         buildPhase: resources
+        optional: true
       - path: build/ai-models/tapir.onnx
         buildPhase: resources
+        optional: true
       - path: build/ai-runtime/LICENSE
         name: ONNX-Runtime-LICENSE.txt
         buildPhase: resources
