@@ -87,6 +87,10 @@ struct TimelineView: View {
                     .accessibilityLabel("남길 구간 \(kept.lowerBound + 1)–\(kept.upperBound + 1) 프레임")
             }
 
+            if let mask = model.selectedPrivacyMask {
+                PrivacyTimelineRibbon(mask: mask, range: model.keptFrames, seek: model.seek(to:))
+            }
+
             if let result = model.result, let first = result.samples.first, let last = result.samples.last {
                 coverage(start: first.frameIndex, end: last.frameIndex, within: range, lost: last.state == .lost)
                     .accessibilityLabel(last.state == .lost
@@ -149,5 +153,64 @@ struct TimelineView: View {
         }
         .frame(height: 4)
         .padding(.horizontal, 10)
+    }
+}
+
+private struct PrivacyTimelineRibbon: View {
+    let mask: PrivacyMask
+    let range: ClosedRange<Int>
+    let seek: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Text(mask.name).lineLimit(1).frame(maxWidth: 100, alignment: .leading)
+            Canvas { context, size in
+                var coverage = Path()
+                coverage.addRect(CGRect(origin: .zero, size: size))
+                context.fill(coverage, with: .color(.gray.opacity(0.32)))
+                let columns = max(1, min(800, Int(size.width)))
+                let width = size.width / CGFloat(columns)
+                for column in 0..<columns {
+                    let start = range.lowerBound + (column * range.count) / columns
+                    let end = min(range.upperBound, range.lowerBound + max(0, ((column + 1) * range.count) / columns - 1))
+                    let candidates = start...max(start, end)
+                    let status = ribbonState(candidates)
+                    guard let status else { continue }
+                    let color: Color
+                    switch status {
+                    case .lost: color = .red
+                    case .uncertain: color = .orange
+                    case .manual: color = .yellow
+                    case .detected, .tracked: color = .mint
+                    }
+                    let rectangle = CGRect(x: CGFloat(column) * width, y: 0, width: max(1, width), height: size.height)
+                    context.fill(Path(rectangle), with: .color(color))
+                }
+            }
+            .frame(height: 6)
+            .clipShape(.capsule)
+            .accessibilityLabel("가림 타임라인")
+            .accessibilityHint("초록은 추적, 주황은 낮은 신뢰도, 빨강은 실패, 노랑은 수동, 회색은 미분석")
+            .overlay {
+                GeometryReader { geometry in
+                    Color.clear.contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0).onEnded { drag in
+                            let fraction = min(1, max(0, drag.location.x / max(1, geometry.size.width)))
+                            seek(range.lowerBound + Int((fraction * CGFloat(range.count - 1)).rounded()))
+                        })
+                }
+            }
+        }
+        .font(.caption2)
+    }
+
+    private func ribbonState(_ range: ClosedRange<Int>) -> PrivacySample.State? {
+        // Sample a bounded number of frames per screen pixel on long clips.
+        let step = max(1, range.count / 6)
+        let samples = stride(from: range.lowerBound, through: range.upperBound, by: step).compactMap { mask.sample(at: $0)?.state }
+        for state in [PrivacySample.State.lost, .uncertain, .manual, .tracked, .detected] where samples.contains(state) {
+            return state
+        }
+        return nil
     }
 }

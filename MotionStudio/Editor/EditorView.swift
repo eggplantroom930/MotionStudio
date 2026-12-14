@@ -413,6 +413,7 @@ struct EditorView: View {
                     ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
                         Text("가림 분석 중")
                     }
+                    Button(model.isPrivacyPaused ? "재개" : "일시정지", action: model.togglePrivacyPause)
                     Button("취소", role: .cancel, action: model.cancelPlateScan)
                 }
                 .padding(12)

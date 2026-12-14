@@ -9,6 +9,7 @@ struct ProjectSnapshot: Codable, Equatable {
         var tracking: TrackingResult?
         var masks: PlateTrackResult?
         var cover: PlateCover = .mosaic
+        var privacyAnalysis: PrivacyAnalysis?
         var trackingMode: TrackingMode = .vision
         var lockEnabled = true
         var lockStrength = 1.0

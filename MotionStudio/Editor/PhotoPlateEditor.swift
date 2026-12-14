@@ -36,10 +36,16 @@ private struct PlatePhoto {
         try PrivacyDetector(model: model).detect(in: original, settings: settings)
     }
 
+    func foreground(around selection: PrivacyShape) async throws -> PrivacyShape? {
+        try PrivacySegmentation.foreground(in: original, around: selection)
+    }
+
     func writePNG(document: PlateTrackResult, to destination: URL) async throws {
         let image = render(in: original, document: document)
+        let knownSDR = [CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.adobeRGB1998].map { $0 as String }
         let profile = original.colorSpace
-        let space = profile?.model == .rgb && profile?.usesExtendedRange == false ? profile : CGColorSpace(name: CGColorSpace.sRGB)
+        let profileName = profile?.name.map { $0 as String }
+        let space = profileName.map(knownSDR.contains) == true ? profile : CGColorSpace(name: CGColorSpace.sRGB)
         try Self.context.writePNGRepresentation(of: image, to: destination, format: .RGBA16,
                                                  colorSpace: space ?? CGColorSpaceCreateDeviceRGB())
     }
@@ -191,6 +197,7 @@ struct PhotoPlateEditor: View {
                     Divider()
                     TextField("마스크 이름", text: Binding(get: { mask.name }, set: { name in update(mask.id) { $0.name = name } }))
                     PrivacyGeometryControls(shape: shape, change: saveShape)
+                    Button("Vision 전경 분할", systemImage: "person.and.background.dotted") { segment(mask, shape: shape) }
                     PrivacyEffectControls(effect: Binding(get: { mask.effect }, set: { effect in update(mask.id) { $0.effect = effect } }))
                     Button("선택 마스크 삭제", role: .destructive) {
                         var next = document
@@ -274,6 +281,23 @@ struct PhotoPlateEditor: View {
                 install(next)
                 message = found.isEmpty ? "\(kind.title)을 찾지 못했습니다. 빠진 영역을 직접 추가하세요."
                     : "\(kind.title) \(found.count)개 발견 · 가림 범위를 확인하세요."
+            } catch is CancellationError { }
+            catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func segment(_ mask: PrivacyMask, shape: PrivacyShape) {
+        guard let photo, !working else { return }
+        working = true
+        task = Task {
+            defer { task = nil; working = false }
+            do {
+                guard let contour = try await photo.foreground(around: shape) else {
+                    message = "마스크 중앙에서 전경 객체를 찾지 못했습니다."
+                    return
+                }
+                try Task.checkCancellation()
+                update(mask.id) { $0.set(PrivacySample(frame: 0, shape: contour, confidence: nil, state: .manual)) }
             } catch is CancellationError { }
             catch { errorMessage = error.localizedDescription }
         }

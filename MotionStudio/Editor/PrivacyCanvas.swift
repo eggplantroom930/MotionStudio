@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import ImageIO
+import UniformTypeIdentifiers
 
 /// The same handle editor is used on photos and on frames behind the video viewport.
 struct PrivacyCanvas: View {
@@ -40,7 +42,7 @@ struct PrivacyCanvas: View {
             Path(shape.path(mapping: canvasPoint))
                 .stroke(selected ? EditorPalette.accent : .cyan.opacity(0.7),
                         style: StrokeStyle(lineWidth: selected ? 2 : 1, dash: locked ? [4, 3] : []))
-            if selected && !locked && (shape.form == .quad || shape.form == .polygon) {
+            if selected && !locked && (shape.form == .quad || shape.form == .polygon || shape.form == .bezier) {
                 ForEach(shape.vertices.indices, id: \.self) { index in
                     Circle().fill(EditorPalette.accent)
                         .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
@@ -74,11 +76,11 @@ struct PrivacyCanvas: View {
                     }
                 }
                 if let form = drawing {
-                    if form == .freehand {
+                    if form == .freehand || form == .brush {
                         if drawnPoints.isEmpty { drawnPoints.append(origin) }
                         if let last = drawnPoints.last, drawnPoints.count < 240,
                            hypot(last.x - point.x, last.y - point.y) > 0.004 { drawnPoints.append(point) }
-                        var shape = PrivacyShape(.zero, form: .freehand)
+                        var shape = PrivacyShape(.zero, form: form)
                         shape.vertices = drawnPoints
                         draft = shape
                     } else {
@@ -107,7 +109,7 @@ struct PrivacyCanvas: View {
     }
 
     private func closestHandle(at point: CGPoint, in shape: PrivacyShape) -> Int? {
-        guard shape.form == .quad || shape.form == .polygon else { return nil }
+        guard shape.form == .quad || shape.form == .polygon || shape.form == .bezier else { return nil }
         let distances = shape.vertices.map { vertex -> CGFloat in
             let location = canvasPoint(vertex)
             return hypot(location.x - point.x, location.y - point.y)
@@ -138,6 +140,8 @@ struct PrivacyCanvas: View {
 
 struct PrivacyEffectControls: View {
     @Binding var effect: PrivacyEffect
+    @State private var importingArtwork = false
+    @State private var artworkError: String?
 
     var body: some View {
         Picker("효과", selection: $effect.style) {
@@ -175,6 +179,31 @@ struct PrivacyEffectControls: View {
                 }
             }), supportsOpacity: false)
         }
+        if effect.style == .image {
+            Button(effect.artwork == nil ? "이미지 또는 로고 가져오기" : "이미지 바꾸기", systemImage: "photo") {
+                importingArtwork = true
+            }
+            .fileImporter(isPresented: $importingArtwork, allowedContentTypes: [.image]) { result in
+                switch result {
+                case .success(let url):
+                    do {
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        let options: [CFString: Any] = [
+                            kCGImageSourceCreateThumbnailFromImageAlways: true,
+                            kCGImageSourceCreateThumbnailWithTransform: true,
+                            kCGImageSourceThumbnailMaxPixelSize: 512,
+                        ]
+                        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                              let data = UIImage(cgImage: image).pngData() else { throw MediaError.unreadable }
+                        effect.artwork = data
+                    } catch { artworkError = error.localizedDescription }
+                case .failure(let error): artworkError = error.localizedDescription
+                }
+            }
+            if let artworkError { Text(artworkError).font(.caption).foregroundStyle(.orange) }
+        }
         DisclosureGroup("경계 및 불투명도") {
             amount("경계 여유", amount: $effect.padding, in: -30...120, unit: "px")
             amount("경계 부드러움", amount: $effect.feather, in: 0...40, unit: "px")
@@ -204,9 +233,9 @@ struct PrivacyGeometryControls: View {
 
     var body: some View {
         Menu("모양 변환") {
-            ForEach(PrivacyShape.Form.allCases.filter { $0 != .freehand }) { form in
+            ForEach(PrivacyShape.Form.allCases.filter { $0 != .freehand && $0 != .brush }) { form in
                 Button(form.title) {
-                    if form == .polygon || (form == .quad && shape.vertices.count == 4) {
+                    if form == .polygon || form == .bezier || (form == .quad && shape.vertices.count == 4) {
                         var converted = shape
                         converted.form = form
                         change(converted)

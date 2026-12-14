@@ -17,21 +17,25 @@ enum PrivacyKind: String, Codable, CaseIterable, Identifiable {
 /// They do not include stabilization, player scaling, or the output crop.
 struct PrivacyShape: Codable, Equatable {
     enum Form: String, Codable, CaseIterable, Identifiable {
-        case rectangle, quad, ellipse, polygon, freehand
+        case rectangle, quad, circle, ellipse, polygon, freehand, bezier, brush
         var id: Self { self }
         var title: String {
             switch self {
             case .rectangle: "직사각형"
             case .quad: "자유사각형"
+            case .circle: "원"
             case .ellipse: "타원"
             case .polygon: "다각형"
             case .freehand: "자유곡선"
+            case .bezier: "베지어"
+            case .brush: "브러시"
             }
         }
     }
 
     var form: Form
     var vertices: [CGPoint]
+    var brushWidth: CGFloat? = nil
 
     init(_ rect: CGRect, form: Form = .rectangle) {
         self.form = form
@@ -47,11 +51,14 @@ struct PrivacyShape: Codable, Equatable {
             (CGPoint(x: min(extrema.0.x, point.x), y: min(extrema.0.y, point.y)),
              CGPoint(x: max(extrema.1.x, point.x), y: max(extrema.1.y, point.y)))
         }
-        return CGRect(x: ranges.0.x, y: ranges.0.y, width: ranges.1.x - ranges.0.x, height: ranges.1.y - ranges.0.y)
+        let rect = CGRect(x: ranges.0.x, y: ranges.0.y, width: ranges.1.x - ranges.0.x, height: ranges.1.y - ranges.0.y)
+        let radius = form == .brush ? (brushWidth ?? 0.025) / 2 : 0
+        return rect.insetBy(dx: -radius, dy: -radius)
     }
 
     var isDrawable: Bool {
-        vertices.count >= 3 && vertices.count <= 256 && vertices.allSatisfy { $0.x.isFinite && $0.y.isFinite } && !bounds.isEmpty
+        vertices.count >= (form == .brush ? 2 : 3) && vertices.count <= 256 &&
+            vertices.allSatisfy { $0.x.isFinite && $0.y.isFinite } && !bounds.isEmpty
     }
 
     func mapping(_ transform: (CGPoint) -> CGPoint) -> Self {
@@ -73,12 +80,31 @@ struct PrivacyShape: Codable, Equatable {
         let points = vertices.map(transform)
         let path = CGMutablePath()
         guard let first = points.first, isDrawable else { return path }
-        if form == .ellipse, points.count == 4 {
+        if form == .brush {
+            path.addLines(between: points)
+            let a = transform(.zero), b = transform(CGPoint(x: brushWidth ?? 0.025, y: 0))
+            return path.copy(strokingWithWidth: max(1e-6, hypot(a.x - b.x, a.y - b.y)), lineCap: .round, lineJoin: .round, miterLimit: 1)
+        }
+        if form == .circle {
+            let box = CGPath(rect: bounds, transform: nil).boundingBoxOfPath
+            let a = transform(CGPoint(x: box.minX, y: box.minY)), b = transform(CGPoint(x: box.maxX, y: box.maxY))
+            let diameter = min(abs(a.x - b.x), abs(a.y - b.y))
+            path.addEllipse(in: CGRect(x: (a.x + b.x - diameter) / 2, y: (a.y + b.y - diameter) / 2, width: diameter, height: diameter))
+        } else if form == .ellipse, points.count == 4 {
             let second = points[1], fourth = points[3]
             let matrix = CGAffineTransform(a: second.x - first.x, b: second.y - first.y,
                                            c: fourth.x - first.x, d: fourth.y - first.y,
                                            tx: first.x, ty: first.y)
             path.addEllipse(in: CGRect(x: 0, y: 0, width: 1, height: 1), transform: matrix)
+        } else if form == .bezier || form == .freehand {
+            path.move(to: first)
+            for index in points.indices {
+                let previous = points[(index + points.count - 1) % points.count]
+                let a = points[index], b = points[(index + 1) % points.count], next = points[(index + 2) % points.count]
+                path.addCurve(to: b, control1: CGPoint(x: a.x + (b.x - previous.x) / 6, y: a.y + (b.y - previous.y) / 6),
+                              control2: CGPoint(x: b.x - (next.x - a.x) / 6, y: b.y - (next.y - a.y) / 6))
+            }
+            path.closeSubpath()
         } else {
             path.addLines(between: points)
             path.closeSubpath()
@@ -89,7 +115,7 @@ struct PrivacyShape: Codable, Equatable {
 
 struct PrivacyEffect: Codable, Equatable {
     enum Style: String, Codable, CaseIterable, Identifiable {
-        case mosaic, gaussian, box, solid, surrounding
+        case mosaic, gaussian, box, solid, surrounding, image
         var id: Self { self }
         var title: String {
             switch self {
@@ -98,6 +124,7 @@ struct PrivacyEffect: Codable, Equatable {
             case .box: "박스 블러"
             case .solid: "단색 가림"
             case .surrounding: "주변색 가림"
+            case .image: "이미지 또는 로고"
             }
         }
     }
@@ -114,8 +141,11 @@ struct PrivacyEffect: Codable, Equatable {
     var red: Double = 0
     var green: Double = 0
     var blue: Double = 0
+    var artwork: Data? = nil
 
-    var enabled: Bool { opacity > 0 && (style == .solid || style == .surrounding || strength > 0) }
+    var enabled: Bool {
+        opacity > 0 && (style == .solid || style == .surrounding || (style == .image ? artwork != nil : strength > 0))
+    }
     var mayExpose: Bool { !enabled || opacity < 1 || feather > 0 || [.mosaic, .gaussian, .box].contains(style) }
 
     enum Preset: String, CaseIterable, Identifiable {

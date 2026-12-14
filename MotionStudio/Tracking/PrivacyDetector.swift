@@ -13,7 +13,7 @@ struct PrivacyDetection: Equatable {
     }
 }
 
-struct PrivacyAnalysis: Equatable {
+struct PrivacyAnalysis: Codable, Equatable {
     var threshold: Float = 0.35
     var overlap: Double = 0.40
     var tiles: Int = 1

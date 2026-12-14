@@ -20,6 +20,10 @@ on:
         description: Upload additional temporary IPA parts for direct file delivery
         type: boolean
         default: false
+      verify_detectors:
+        description: Validate the official privacy detectors on the Linux CPU runner
+        type: boolean
+        default: true
       source_ipa_run:
         description: Prepare a direct download from this successful build run instead of building again
         type: string
@@ -103,10 +107,11 @@ jobs:
         env:
           MOTIONSTUDIO_DISPLAY_NAME: ${{ inputs.app_display_name }}
         run: |
+          set -o pipefail
           xcodebuild build -project MotionStudio.xcodeproj -scheme MotionStudio \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath build/device ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO | tee build-device.log
           app=build/device/Build/Products/Release-iphoneos/MotionStudio.app
           test "$(lipo -archs "$app/MotionStudio")" = arm64
           test ! -e "$app/embedded.mobileprovision"
@@ -212,6 +217,7 @@ jobs:
         with:
           name: MotionStudio-test-diagnostics
           path: |
+            build-device.log
             build-host-tests.log
             build-opencv-device.log
             build-opencv-host.log
@@ -219,6 +225,40 @@ jobs:
             build/MotionStudioTests.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+  privacy-detectors:
+    if: ${{ !inputs.source_ipa_run && (github.event_name != 'workflow_dispatch' || inputs.verify_detectors) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare app C++ detector with reference ONNX Runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install 'onnxruntime==1.24.2' 'pillow==11.2.1'
+          mkdir -p "$RUNNER_TEMP/onnx-include/onnxruntime" build
+          for header in onnxruntime_cxx_api.h onnxruntime_cxx_inline.h onnxruntime_c_api.h onnxruntime_float16.h onnxruntime_ep_c_api.h; do
+            curl -fsSL --retry 2 "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.24.2/include/onnxruntime/core/session/$header" \
+              -o "$RUNNER_TEMP/onnx-include/onnxruntime/$header"
+          done
+          runtime=$(python -c 'from pathlib import Path; import onnxruntime; print(Path(onnxruntime.__file__).parent / "capi")')
+          ln -sf libonnxruntime.so.1.24.2 "$runtime/libonnxruntime.so.1"
+          g++ -shared -fPIC -O2 -std=c++17 -DMS_AI_ONNX=1 -I"$RUNNER_TEMP/onnx-include" Native/AITracker/AITracker.cpp \
+            -L"$runtime" -l:libonnxruntime.so.1.24.2 -Wl,-rpath,"$runtime" -o build/privacy-bridge.so
+          ffmpeg -loglevel error -i MotionStudioTests/Fixtures/moving-plate.mp4 -frames:v 1 build/plate-fixture.png
+          python scripts/ai/validate-privacy-models.py --cache build/privacy-models --native build/privacy-bridge.so \
+            --image build/plate-fixture.png --with-face | tee build/privacy-benchmark.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MotionStudio-privacy-models-report
+          path: build/privacy-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   recover-direct-ipa:
     if: ${{ inputs.source_ipa_run != '' }}

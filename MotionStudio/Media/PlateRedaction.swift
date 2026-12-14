@@ -117,6 +117,14 @@ extension PlateRedaction {
         switch style.style {
         case .solid:
             effect = CIImage(color: CIColor(red: style.red, green: style.green, blue: style.blue))
+        case .image:
+            let black = CIImage(color: .black).cropped(to: extent)
+            if let data = style.artwork, let artwork = CIImage(data: data), !artwork.extent.isEmpty {
+                let scale = min(box.width / artwork.extent.width, box.height / artwork.extent.height)
+                let sized = artwork.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                effect = sized.transformed(by: CGAffineTransform(translationX: box.midX - sized.extent.midX,
+                                                                  y: box.midY - sized.extent.midY)).composited(over: black)
+            } else { effect = black }
         case .surrounding:
             // Only sample the surround. Averaging the plate itself can produce flicker.
             let band = CGRect(x: box.minX, y: box.maxY + max(1, padding), width: box.width, height: max(2, box.height / 2))

@@ -133,6 +133,7 @@ struct PrivacyInspector: View {
             }
             if let shape = model.currentPrivacySample?.shape {
                 PrivacyGeometryControls(shape: shape, change: model.editPrivacyShape)
+                Button("현재 프레임 Vision 전경 분할", systemImage: "person.and.background.dotted", action: model.segmentPrivacy)
             }
             Toggle("영역 바깥 가리기", isOn: Binding(get: { mask.inverted }, set: { inverted in
                 model.updatePrivacy(mask.id) { $0.inverted = inverted }

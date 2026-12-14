@@ -25,8 +25,10 @@ final class EditorModel: ObservableObject {
     @Published private(set) var plateMasks: PlateTrackResult?
     @Published var privacySelection: UUID?
     @Published var privacyDrawing: PrivacyShape.Form?
-    @Published var privacySettings = PrivacyAnalysis()
+    @Published var privacySettings = PrivacyAnalysis() { didSet { scheduleProjectSave() } }
     @Published var privacyModelRevision = 0
+    @Published private(set) var isPrivacyPaused = false
+    private var privacyControl: PrivacyAnalysisControl?
     private var privacyUndo: [String: [PlateTrackResult]] = [:]
     private var privacyRedo: [String: [PlateTrackResult]] = [:]
     @Published var plateCover: PlateCover = .mosaic { didSet { scheduleProjectSave() } }
@@ -322,6 +324,7 @@ final class EditorModel: ObservableObject {
         let look = sourceLooks[TimelineSource.key(currentSourceID)]
         privacySelection = nil
         privacyDrawing = nil
+        privacySettings = edits.privacyAnalysis ?? PrivacyAnalysis()
         privacyUndo.removeAll()
         privacyRedo.removeAll()
         plateMasks = look?.masks ?? edits.masks
@@ -354,7 +357,7 @@ final class EditorModel: ObservableObject {
         ProjectSnapshot(frameIndex: frameIndex, edits: .init(
             selection: selection.map(PixelRect.init), shapedSelection: subjectSelection, selectionShape: selectionShape,
             correctingFrame: correctingFrame, tracking: cuts.isEmpty ? result : nil,
-            masks: plateMasks, cover: plateCover, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
+            masks: plateMasks, cover: plateCover, privacyAnalysis: privacySettings, trackingMode: trackingMode, lockEnabled: isSubjectLockEnabled,
             lockStrength: subjectLockStrength, speedEnabled: isApproachBalanceEnabled, speedStrength: approachBalanceStrength,
             zoom: previewZoom, edges: stabilizationEdges, framing: framing, cameraMotion: cameraMotion,
             cameraEnabled: isCameraStabilizationEnabled, cameraStrength: cameraStrength, trim: cuts.isEmpty ? trim : nil,
@@ -1388,12 +1391,19 @@ final class EditorModel: ObservableObject {
         let model = PrivacyModel.selected(for: kind)
         let defaultMethod: TrackingMode = kind == .plate ? .opticalFlowPlanar : .vision
         let mode: TrackingMode = TrackingMode.available.contains(defaultMethod) ? defaultMethod : .vision
+        let control = PrivacyAnalysisControl()
+        privacyControl = control
         plateProgress = TrackingProgress(processed: 0, total: range.count)
         status = "\(model.title) 분석 중"
         plateTask = Task {
-            defer { plateProgress = nil; plateTask = nil }
+            defer {
+                plateProgress = nil
+                plateTask = nil
+                privacyControl = nil
+                isPrivacyPaused = false
+            }
             do {
-                let analysis = try await PrivacyTracker.scan(clip: clip, range: range, model: model, settings: analysis, mode: mode) {
+                let analysis = try await PrivacyTracker.scan(clip: clip, range: range, model: model, settings: analysis, mode: mode, control: control) {
                     self.plateProgress = $0
                 }
                 try Task.checkCancellation()
@@ -1479,18 +1489,53 @@ final class EditorModel: ObservableObject {
         let following = betweenKeys ? object.samples.first { $0.state == .manual && $0.frame > seed.frame }?.frame : nil
         let range = max(limit.lowerBound, previous ?? limit.lowerBound)...min(limit.upperBound, following ?? limit.upperBound)
         let settings = privacySettings
+        let control = PrivacyAnalysisControl()
+        privacyControl = control
         plateProgress = TrackingProgress(processed: 0, total: range.count)
         plateTask = Task {
-            defer { plateProgress = nil; plateTask = nil }
+            defer {
+                plateProgress = nil
+                plateTask = nil
+                privacyControl = nil
+                isPrivacyPaused = false
+            }
             do {
                 let tracked = try await PrivacyTracker.retrack(object, seed: seed, in: clip, range: range,
-                                                               direction: direction, settings: settings) { self.plateProgress = $0 }
+                                                               direction: direction, settings: settings, control: control) { self.plateProgress = $0 }
                 try Task.checkCancellation()
                 var document = plateMasks ?? PlateTrackResult()
                 document.objects = privacyObjects.map { $0.id == tracked.id ? tracked : $0 }
                 installPrivacy(document)
                 status = "선택한 마스크를 추적했습니다."
             } catch is CancellationError { status = "가림 추적을 취소했습니다." }
+            catch { showError(error) }
+        }
+    }
+
+    func segmentPrivacy() {
+        guard let clip, !isBusy, let mask = selectedPrivacyMask, !mask.locked,
+              let sample = currentPrivacySample, let shape = sample.shape else { return }
+        pause()
+        let index = frameIndex
+        plateProgress = TrackingProgress(processed: 0, total: 1)
+        plateTask = Task {
+            defer { plateProgress = nil; plateTask = nil }
+            do {
+                guard let contour = try await PrivacySegmentation.foreground(in: clip, frame: index, around: shape) else {
+                    status = "마스크 중앙에서 전경 객체를 찾지 못했습니다. 대상에 맞춰 영역을 움직여 보세요."
+                    return
+                }
+                try Task.checkCancellation()
+                var document = plateMasks ?? PlateTrackResult()
+                document.objects = privacyObjects.map { existing in
+                    guard existing.id == mask.id else { return existing }
+                    var edited = existing
+                    edited.set(PrivacySample(frame: index, shape: contour, confidence: nil, state: .manual, effect: sample.effect))
+                    return edited
+                }
+                installPrivacy(document)
+                status = "현재 프레임에서 Vision 전경을 다각형으로 저장했습니다."
+            } catch is CancellationError { }
             catch { showError(error) }
         }
     }
@@ -1502,6 +1547,13 @@ final class EditorModel: ObservableObject {
     }
 
     func cancelPlateScan() { plateTask?.cancel() }
+
+    func togglePrivacyPause() {
+        guard let control = privacyControl else { return }
+        isPrivacyPaused.toggle()
+        let pause = isPrivacyPaused
+        Task { await control.setPaused(pause) }
+    }
 
     var privacyReviewFrame: Int? {
         guard let document = plateMasks, document.hasDetections || !document.reviewKinds.isEmpty else { return nil }

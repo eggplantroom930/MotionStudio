@@ -132,7 +132,8 @@ enum PrivacyTracker {
     }
 
     static func scan(clip: VideoClip, range: ClosedRange<Int>, model: PrivacyModel, settings: PrivacyAnalysis,
-                     mode: TrackingMode, progress: @MainActor (TrackingProgress) -> Void) async throws -> PlateTrackResult {
+                     mode: TrackingMode, control: PrivacyAnalysisControl? = nil,
+                     progress: @MainActor (TrackingProgress) -> Void) async throws -> PlateTrackResult {
         let timestamps = clip.frames.timestamps
         guard timestamps.indices.contains(range.lowerBound), timestamps.indices.contains(range.upperBound) else {
             throw MediaError.frameUnavailable
@@ -147,6 +148,7 @@ enum PrivacyTracker {
         var serial = 0
 
         for index in range {
+            try await control?.checkpoint()
             try Task.checkCancellation()
             try autoreleasepool {
                 let frame = try next(reader, at: timestamps[index])
@@ -218,12 +220,13 @@ enum PrivacyTracker {
     }
 
     static func retrack(_ object: PrivacyMask, seed: PrivacySample, in clip: VideoClip, range: ClosedRange<Int>,
-                        direction: PrivacyDirection, settings: PrivacyAnalysis,
+                        direction: PrivacyDirection, settings: PrivacyAnalysis, control: PrivacyAnalysisControl? = nil,
                         progress: @MainActor (TrackingProgress) -> Void) async throws -> PrivacyMask {
         guard let shape = seed.shape, range.contains(seed.frame) else { throw MediaError.frameUnavailable }
         let timestamps = clip.frames.timestamps
         let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize, longestEdge: settings.proxyEdge)
         var replacement: [PrivacySample] = []
+        let anchors = Dictionary(uniqueKeysWithValues: object.samples.filter { $0.state == .manual }.map { ($0.frame, $0) })
         let count = (direction == .forward ? 0 : seed.frame - range.lowerBound) +
             (direction == .backward ? 0 : range.upperBound - seed.frame)
         var processed = 0
@@ -235,12 +238,33 @@ enum PrivacyTracker {
             let tracker = Track(kind: object.kind, shape: shape, confidence: nil, frame: seed.frame,
                                 time: timestamps[seed.frame].seconds, mode: object.trackingMode, name: object.name,
                                 state: .manual)
-            try autoreleasepool { try tracker.seed(geometry: clip.geometry, pixels: proxy.makeFrame(from: next(seedReader, at: timestamps[seed.frame]))) }
             var scene = SceneChanges()
+            try autoreleasepool {
+                let pixels = try proxy.makeFrame(from: next(seedReader, at: timestamps[seed.frame]))
+                try tracker.seed(geometry: clip.geometry, pixels: pixels)
+                _ = scene.cut(CIImage(cvPixelBuffer: pixels))
+            }
             var blocked = false
+
+            func process(_ index: Int, pixels: CVPixelBuffer) throws {
+                blocked = scene.cut(CIImage(cvPixelBuffer: pixels)) || blocked
+                if let anchor = anchors[index], let shape = anchor.shape {
+                    tracker.lastShape = shape
+                    tracker.lastEvidence = timestamps[index].seconds
+                    try tracker.seed(geometry: clip.geometry, pixels: pixels)
+                    blocked = false
+                    replacement.append(anchor)
+                } else if blocked {
+                    replacement.append(PrivacySample(frame: index, shape: nil, confidence: nil, state: .lost))
+                } else {
+                    try tracker.follow(pixels, geometry: clip.geometry, index: index, time: timestamps[index].seconds, settings: settings)
+                    replacement.append(tracker.sample)
+                }
+            }
             if backward {
                 var upper = seed.frame - 1
                 while upper >= range.lowerBound {
+                    try await control?.checkpoint()
                     try Task.checkCancellation()
                     let lower = max(upper - 1, range.lowerBound)
                     let reader = try reader(for: clip, startingAt: lower)
@@ -249,11 +273,7 @@ enum PrivacyTracker {
                         try autoreleasepool { (index, try proxy.makeFrame(from: next(reader, at: timestamps[index]))) }
                     }
                     for (index, frame) in batch.reversed() {
-                        blocked = scene.cut(CIImage(cvPixelBuffer: frame)) || blocked
-                        if !blocked {
-                            try tracker.follow(frame, geometry: clip.geometry, index: index, time: timestamps[index].seconds, settings: settings)
-                        }
-                        replacement.append(blocked ? PrivacySample(frame: index, shape: nil, confidence: nil, state: .lost) : tracker.sample)
+                        try process(index, pixels: frame)
                         processed += 1
                     }
                     await progress(TrackingProgress(processed: processed, total: max(1, count)))
@@ -262,14 +282,11 @@ enum PrivacyTracker {
             } else if seed.frame < range.upperBound {
                 let reader = try reader(for: clip, startingAt: seed.frame + 1)
                 for index in (seed.frame + 1)...range.upperBound {
+                    try await control?.checkpoint()
                     try Task.checkCancellation()
                     try autoreleasepool {
                         let frame = try proxy.makeFrame(from: next(reader, at: timestamps[index]))
-                        blocked = scene.cut(CIImage(cvPixelBuffer: frame)) || blocked
-                        if !blocked {
-                            try tracker.follow(frame, geometry: clip.geometry, index: index, time: timestamps[index].seconds, settings: settings)
-                        }
-                        replacement.append(blocked ? PrivacySample(frame: index, shape: nil, confidence: nil, state: .lost) : tracker.sample)
+                        try process(index, pixels: frame)
                     }
                     processed += 1
                     if processed.isMultiple(of: 6) || processed == count {
