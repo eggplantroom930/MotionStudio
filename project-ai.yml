@@ -1,0 +1,31 @@
+include:
+  - project.yml
+
+targets:
+  MotionStudio:
+    settings:
+      base:
+        GCC_PREPROCESSOR_DEFINITIONS: '$(inherited) MS_AI_ONNX=1'
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) MOTIONSTUDIO_OPENCV MOTIONSTUDIO_AI'
+    sources:
+      - path: build/ai-models/cotracker3.onnx
+        buildPhase: resources
+      - path: build/ai-models/tapir.onnx
+        buildPhase: resources
+      - path: build/ai-runtime/LICENSE
+        name: ONNX-Runtime-LICENSE.txt
+        buildPhase: resources
+      - path: ThirdParty/TAPIR-LICENSE.txt
+        buildPhase: resources
+      - path: ThirdParty/CoTracker-LICENSE.md
+        buildPhase: resources
+    dependencies:
+      - framework: build/ai-runtime/onnxruntime.xcframework
+        embed: false
+      - sdk: CoreML.framework
+        weak: true
+      - sdk: Accelerate.framework
+  MotionStudioTests:
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) MOTIONSTUDIO_OPENCV MOTIONSTUDIO_AI'

@@ -2,38 +2,106 @@ name: Build iPadOS IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/motionstudio-v2]
   pull_request:
     branches: [main]
   workflow_dispatch:
     inputs:
+      runner_image:
+        description: macOS runner image for a manual build
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
+      with_ai:
+        description: Package CoTracker3 and TAPIR for noncommercial use
+        type: boolean
+        default: true
+      direct_ipa:
+        description: Upload additional temporary IPA parts for direct file delivery
+        type: boolean
+        default: false
+      source_ipa_run:
+        description: Prepare a direct download from this successful build run instead of building again
+        type: string
+        default: ''
+      source_ipa_sha256:
+        description: SHA-256 of the IPA recorded in that build's log
+        type: string
+        default: ''
       ipad_simulator:
         description: Also run tests on an iPad simulator
         type: boolean
         default: false
+      app_display_name:
+        description: Optional iPad Home Screen name for the unsigned IPA
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: ipados-${{ github.event_name }}-${{ github.ref }}
+  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ (inputs.direct_ipa || inputs.source_ipa_run) && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}
   cancel-in-progress: true
 
 jobs:
+  tracking-models:
+    if: ${{ !inputs.source_ipa_run && (github.event_name != 'workflow_dispatch' || inputs.with_ai) }}
+    uses: ./.github/workflows/ai-trackers.yml
+
   build:
-    runs-on: macos-26
-    timeout-minutes: 35
+    needs: tracking-models
+    if: ${{ always() && !cancelled() && !inputs.source_ipa_run && (needs.tracking-models.result == 'success' || needs.tracking-models.result == 'skipped') }}
+    runs-on: ${{ inputs.runner_image || 'macos-26' }}
+    timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        if: needs.tracking-models.result == 'success'
+        with:
+          pattern: tracker-*
+          merge-multiple: true
+          path: build/ai-models
+      - name: Fetch ONNX Runtime for iPadOS
+        if: needs.tracking-models.result == 'success'
+        run: scripts/ai/fetch-runtime.sh
+      - name: Resolve native build tools
+        id: native
+        run: |
+          xcodebuild -version
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
+          printf 'xcode=%s\n' "$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: opencv-device-cache
+        with:
+          path: build/opencv/iphoneos
+          key: opencv-iphoneos-arm64-${{ steps.native.outputs.xcode }}-${{ hashFiles('ThirdParty/opencv.version', 'scripts/build-opencv.sh') }}
+      - name: Build pinned OpenCV for ARM64 iPadOS
+        run: |
+          set -o pipefail
+          scripts/build-opencv.sh iphoneos arm64 | tee build-opencv-device.log
+          test "$(lipo -archs build/opencv/iphoneos/lib/libopencv_video.a)" = arm64
+      - uses: actions/cache/save@v4
+        if: steps.opencv-device-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/opencv/iphoneos
+          key: ${{ steps.opencv-device-cache.outputs.cache-primary-key }}
       - name: Generate Xcode project
         run: |
           xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen --version
-          xcodegen generate
+          if test -f build/ai-models/cotracker3.onnx && test -f build/ai-models/tapir.onnx; then
+            xcodegen generate --spec project-ai.yml
+          else
+            xcodegen generate
+          fi
       - name: Build unsigned ARM64 app
+        env:
+          MOTIONSTUDIO_DISPLAY_NAME: ${{ inputs.app_display_name }}
         run: |
           xcodebuild build -project MotionStudio.xcodeproj -scheme MotionStudio \
             -configuration Release -destination 'generic/platform=iOS' \
@@ -43,18 +111,53 @@ jobs:
           test "$(lipo -archs "$app/MotionStudio")" = arm64
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
-          scripts/package-ipa.sh "$app" build/MotionStudio.ipa
+          if test -f build/ai-models/tapir.onnx; then
+            test -s "$app/cotracker3.onnx"
+            test -s "$app/tapir.onnx"
+          fi
+          scripts/package-ipa.sh "$app" build/MotionStudio.ipa "$MOTIONSTUDIO_DISPLAY_NAME"
+          scripts/package-ipa.sh "$app" "$RUNNER_TEMP/display-name-test.ipa" "모션 테스트"
+          actual="$(unzip -p "$RUNNER_TEMP/display-name-test.ipa" Payload/MotionStudio.app/Info.plist | plutil -extract CFBundleDisplayName raw -)"
+          test "$actual" = "모션 테스트"
       - uses: actions/upload-artifact@v4
         with:
-          name: MotionStudio.ipa
+          name: MotionStudio-Install
           path: build/MotionStudio.ipa
           if-no-files-found: error
           retention-days: 14
+      - uses: ./.github/actions/ipa-parts
+        if: ${{ inputs.direct_ipa }}
+        with:
+          ipa: build/MotionStudio.ipa
+      - uses: actions/cache/restore@v4
+        id: opencv-host-cache
+        with:
+          path: build/opencv/macosx
+          key: opencv-macosx-${{ runner.arch }}-${{ steps.native.outputs.xcode }}-${{ hashFiles('ThirdParty/opencv.version', 'scripts/build-opencv.sh') }}
+      - name: Build pinned OpenCV for host tests
+        run: |
+          set -o pipefail
+          scripts/build-opencv.sh macosx "$(uname -m)" | tee build-opencv-host.log
+      - uses: actions/cache/save@v4
+        if: steps.opencv-host-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/opencv/macosx
+          key: ${{ steps.opencv-host-cache.outputs.cache-primary-key }}
       - name: Run shared media tests on macOS
         timeout-minutes: 5
         run: |
           set -o pipefail
+          export MOTIONSTUDIO_OPENCV_PREFIX="$PWD/build/opencv/macosx"
+          export MOTIONSTUDIO_BENCHMARK_PATH="$PWD/build/host-benchmark.json"
           swift test --scratch-path build/host | tee build-host-tests.log
+      - name: Upload tracking benchmark
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotionStudio-tracking-benchmark
+          path: build/host-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Find iPad simulator
         if: ${{ inputs.ipad_simulator }}
         id: simulator
@@ -83,9 +186,18 @@ jobs:
                       print(device["name"], runtime)
                       sys.exit(0)
           sys.exit("No available iPad simulator")' "$sdk_version"
-      - name: Run iPad simulator tests
+      - uses: actions/cache@v4
+        if: ${{ inputs.ipad_simulator }}
+        with:
+          path: build/opencv/iphonesimulator
+          key: opencv-iphonesimulator-${{ runner.arch }}-${{ steps.native.outputs.xcode }}-${{ hashFiles('ThirdParty/opencv.version', 'scripts/build-opencv.sh') }}
+      - name: Build OpenCV for the iPad simulator
         if: ${{ inputs.ipad_simulator }}
         timeout-minutes: 10
+        run: scripts/build-opencv.sh iphonesimulator "$(uname -m)"
+      - name: Run iPad simulator tests
+        if: ${{ inputs.ipad_simulator }}
+        timeout-minutes: 15
         run: |
           set -o pipefail
           xcodebuild test -project MotionStudio.xcodeproj -scheme MotionStudio \
@@ -101,7 +213,43 @@ jobs:
           name: MotionStudio-test-diagnostics
           path: |
             build-host-tests.log
+            build-opencv-device.log
+            build-opencv-host.log
             build-tests.log
             build/MotionStudioTests.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+  recover-direct-ipa:
+    if: ${{ inputs.source_ipa_run != '' }}
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the source build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_ipa_run }}
+          EXPECTED_HASH: ${{ inputs.source_ipa_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_HASH" =~ ^[a-f0-9]{64}$ ]]
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.path + ":" + .conclusion')
+          test "$result" = '.github/workflows/ipados.yml:success'
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotionStudio-Install
+          path: build/ipa-source
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_ipa_run }}
+      - name: Verify the original IPA bytes
+        env:
+          EXPECTED_HASH: ${{ inputs.source_ipa_sha256 }}
+        run: printf '%s  %s\n' "$EXPECTED_HASH" build/ipa-source/MotionStudio.ipa | sha256sum -c -
+      - uses: ./.github/actions/ipa-parts
+        with:
+          ipa: build/ipa-source/MotionStudio.ipa

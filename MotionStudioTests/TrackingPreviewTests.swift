@@ -3,6 +3,44 @@ import XCTest
 @testable import MotionStudio
 
 final class TrackingPreviewTests: XCTestCase {
+    func testSubjectPointArrivesAtBothScreenTargetsUnderManualZoom() async throws {
+        let samples = (0...10).map { index in
+            sample(index: index, time: CMTime(value: Int64(index), timescale: 10), x: 45 + CGFloat(index))
+        }
+        let preview = try await makePreview(samples: samples)
+        var framing = StabilizationFraming()
+        framing.placement = .move
+        framing.subject = CGPoint(x: 0.7, y: 0.24)
+        framing.start = CGPoint(x: 0.25, y: 0.4)
+        framing.end = CGPoint(x: 0.75, y: 0.65)
+        framing.startTime = MediaTimestamp(CMTime(value: 2, timescale: 10))
+        framing.endTime = MediaTimestamp(CMTime(value: 8, timescale: 10))
+        for (index, expected) in [(2, framing.start), (5, CGPoint(x: 0.5, y: 0.525)), (8, framing.end)] {
+            let time = CMTime(value: Int64(index), timescale: 10)
+            let frame = try XCTUnwrap(preview.frame(at: time, strength: 1, framing: framing, zoom: 1.3))
+            let raw = try XCTUnwrap(frame.subjectPoint)
+            let point = ViewportTransform(translation: frame.translation, zoom: 1.3).visiblePoint(for: raw)
+            XCTAssertEqual(point.x, expected.x, accuracy: 0.0001)
+            XCTAssertEqual(point.y, expected.y, accuracy: 0.0001)
+            let local = try XCTUnwrap(preview.subjectAnchor(at: time, sourcePoint: raw))
+            XCTAssertEqual(local.x, framing.subject.x, accuracy: 0.0001)
+            XCTAssertEqual(local.y, framing.subject.y, accuracy: 0.0001)
+        }
+    }
+
+    func testCropRoomCanEaseOneAxisWithoutMovingTheOther() {
+        var framing = StabilizationFraming()
+        framing.usesCropRoom = true
+        framing.cropRoomStrength = 1
+        let margin = CGFloat(0.1)
+        XCTAssertEqual(framing.reframe(0.025, margin: margin), 0.025)
+        let right = framing.reframe(0.2, margin: margin)
+        XCTAssertGreaterThan(right, 0.06)
+        XCTAssertLessThan(right, margin)
+        XCTAssertEqual(framing.reframe(-0.2, margin: margin), -right, accuracy: 0.0001)
+        framing.cropRoomStrength = 0.5
+        XCTAssertEqual(framing.reframe(0.2, margin: margin), (right + 0.2) / 2, accuracy: 0.0001)
+    }
     func testStrengthLocksTheTargetInOrientedDisplayCoordinates() async throws {
         let preview = try await makeRotatedPreview()
         let time = CMTime(value: 5, timescale: 30)
@@ -73,6 +111,21 @@ final class TrackingPreviewTests: XCTestCase {
         for (previous, current) in zip(translations, translations.dropFirst()) {
             XCTAssertEqual(current - previous, -2.0 / 200, accuracy: 0.004)
         }
+    }
+
+    func testZoomMarginCanCancelResidualTargetMovementWithoutExposingEdges() async throws {
+        let samples = (0..<36).map { index in
+            sample(index: index, time: CMTime(value: Int64(index), timescale: 30),
+                   x: 25 + CGFloat(index) * 0.3 + (index.isMultiple(of: 2) ? 3 : -3))
+        }
+        let preview = try await makePreview(samples: samples)
+        let viewport = StabilizationViewport(zoom: 1.5, edges: .fill)
+        let positions = try (10...25).map { index in
+            let frame = try XCTUnwrap(preview.frame(at: CMTime(value: Int64(index), timescale: 30),
+                                                    strength: 1, cropMargin: viewport.cropMargin))
+            return viewport.transform(translation: frame.translation).visibleRegion(for: try XCTUnwrap(frame.region)).midX
+        }
+        XCTAssertEqual(try XCTUnwrap(positions.max()) - XCTUnwrap(positions.min()), 0, accuracy: 0.0001)
     }
 
     private func makeRotatedPreview() async throws -> TrackingPreview {

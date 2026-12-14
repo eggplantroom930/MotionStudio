@@ -3,6 +3,13 @@ import XCTest
 @testable import MotionStudio
 
 final class MediaTests: XCTestCase {
+    func testAVCHigh422SequenceReportsBothEightAndTenBitDepth() {
+        let eight = Data([0x67, 0x7a, 0, 11, 0xbc, 0xd9, 0x42, 0x8d, 0xb0])
+        let ten = Data([0x67, 0x7a, 0, 11, 0xb6, 0xcd, 0x94, 0x28, 0xdb])
+        XCTAssertEqual(VideoFormat.h264SPSBitDepth(eight), 8)
+        XCTAssertEqual(VideoFormat.h264SPSBitDepth(ten), 10)
+        XCTAssertNil(VideoFormat.h264SPSBitDepth(ten.prefix(4)))
+    }
     func testCSVPreservesRationalPTSQuotedFilenameAndMissingValues() throws {
         let metadata = VideoMetadata(
             fileName: "실험, \"A\".mov", width: 6000, height: 4000, displayWidth: 6000, displayHeight: 4000,

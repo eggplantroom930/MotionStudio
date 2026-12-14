@@ -16,6 +16,21 @@ struct PixelRect: Codable, Equatable {
     var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
 
+struct PixelPoint: Codable, Equatable {
+    let x: Double
+    let y: Double
+}
+
+struct TrackingMotion: Codable, Equatable {
+    let corners: [PixelPoint]
+    let reprojectionErrorPixels: Double
+    let inlierCount: Int
+    let candidateCount: Int
+    let rotationDegrees: Double
+    let scale: Double
+    let reacquired: Bool
+}
+
 struct TrackSample: Codable, Equatable {
     enum State: String, Codable { case seed, tracked, lost }
 
@@ -24,10 +39,31 @@ struct TrackSample: Codable, Equatable {
     let state: State
     let bounds: PixelRect?
     let confidence: Float?
+    let motion: TrackingMotion?
+    let outline: [PixelPoint]?
+
+    init(frameIndex: Int, presentationTime: MediaTimestamp, state: State, bounds: PixelRect?, confidence: Float?,
+         motion: TrackingMotion? = nil, outline: [PixelPoint]? = nil) {
+        self.frameIndex = frameIndex
+        self.presentationTime = presentationTime
+        self.state = state
+        self.bounds = bounds
+        self.confidence = confidence
+        self.motion = motion
+        self.outline = outline
+    }
 }
 
 struct TrackingResult: Codable, Equatable {
     enum Termination: String, Codable { case endOfClip, targetLost }
+
+    func subset(in frames: ClosedRange<Int>) -> Self? {
+        var kept = Array(samples.drop { $0.frameIndex < frames.lowerBound }.prefix { $0.frameIndex <= frames.upperBound })
+        guard let first = kept.first, first.bounds != nil else { return nil }
+        kept[0] = TrackSample(frameIndex: first.frameIndex, presentationTime: first.presentationTime, state: .seed,
+                              bounds: first.bounds, confidence: nil, motion: first.motion, outline: first.outline)
+        return Self(source: source, termination: kept.last?.state == .lost ? .targetLost : .endOfClip, samples: kept)
+    }
 
     let schemaVersion = 1
     let coordinateSpace = "encodedPixelsTopLeft"

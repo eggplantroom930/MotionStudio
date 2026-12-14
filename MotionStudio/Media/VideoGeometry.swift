@@ -43,6 +43,23 @@ struct VideoGeometry {
         rect.applying(encodedToDisplay).applying(scale(from: displaySize))
     }
 
+    func encodedPoint(fromDisplay point: CGPoint) -> CGPoint {
+        point.applying(scale(to: displaySize)).applying(encodedToDisplay.inverted()).applying(scale(from: encodedSize))
+    }
+
+    func displayPoint(fromSourcePixels point: PixelPoint) -> CGPoint {
+        CGPoint(x: point.x, y: point.y).applying(encodedToDisplay).applying(scale(from: displaySize))
+    }
+
+    func displayCornerOrder() -> [Int] {
+        let origin = [CGPoint.zero, CGPoint(x: encodedSize.width, y: 0),
+                      CGPoint(x: encodedSize.width, y: encodedSize.height), CGPoint(x: 0, y: encodedSize.height)]
+        let displayed = origin.map { $0.applying(encodedToDisplay) }
+        let ordered = [CGPoint.zero, CGPoint(x: displaySize.width, y: 0),
+                       CGPoint(x: displaySize.width, y: displaySize.height), CGPoint(x: 0, y: displaySize.height)]
+        return ordered.compactMap { displayed.firstIndex(of: $0) }
+    }
+
     var exifOrientation: CGImagePropertyOrientation {
         if encodedToDisplay.a == 1 { return encodedToDisplay.d == 1 ? .up : .downMirrored }
         if encodedToDisplay.a == -1 { return encodedToDisplay.d == -1 ? .down : .upMirrored }

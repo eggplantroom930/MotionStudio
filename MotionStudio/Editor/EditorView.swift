@@ -5,78 +5,96 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum EditorPalette {
-    static let background = Color(red: 0.045, green: 0.060, blue: 0.076)
-    static let surface = Color(red: 0.083, green: 0.106, blue: 0.133)
-    static let accent = Color(red: 0.36, green: 0.89, blue: 0.73)
+    static let background = Color(red: 0.055, green: 0.057, blue: 0.074)
+    static let surface = Color(red: 0.095, green: 0.102, blue: 0.129)
+    static let line = Color.white.opacity(0.09)
+    static let accent = Color(red: 0.66, green: 0.59, blue: 1)
 }
 
 @MainActor
 struct EditorView: View {
+    private enum InspectorTab: String, CaseIterable, Identifiable {
+        case tracking = "추적", adjustment = "보정", cinematic = "시네마틱", privacy = "가림", info = "정보"
+        var id: Self { self }
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var model = EditorModel()
+    @StateObject private var identity = StudioIdentity()
     @State private var importing = false
+    @State private var importingTimelineMedia = false
+    @State private var relinking = false
+    @State private var relinkSourceID: UUID?
+    @State private var cutWorkspace = true
     @State private var pickingPhotoVideo = false
     @State private var photoSelection: PhotosPickerItem?
     @State private var exporting = false
     @State private var document: TrackingDocument?
     @State private var fullscreen = false
     @State private var editingPhoto = false
+    @State private var editingIdentity = false
+    @State private var showingProjects = false
+    @State private var showingEditor = false
+    @State private var showInspector = true
+    @State private var inspectorTab: InspectorTab = .tracking
+    @State private var confirmingRec709 = false
+    @State private var rec709Target: MovieDestination = .photos
+    @State private var rec709Container: VideoPhotoExport.Container = .mov
+    @State private var rec709AllCuts = false
+    @State private var rec709Timeline = false
 
     var body: some View {
-        GeometryReader { geometry in
-            let wide = geometry.size.width >= 940 && geometry.size.width > geometry.size.height
-            VStack(spacing: 12) {
-                if fullscreen {
-                    HStack {
-                        fullscreenButton
-                        Spacer()
-                        exportMenu
-                    }
-                    viewer
-                } else if wide {
-                    header
-                    HStack(spacing: 12) {
-                        ScrollView { toolsPanel }
-                            .frame(width: 218)
-                            .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 8))
-                        viewer
-                        ScrollView { inspectorPanel }
-                            .frame(width: 232)
-                            .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 8))
-                    }
-                } else {
-                    header
-                    viewer
-                        .frame(minHeight: 150)
-                    ScrollView {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .top, spacing: 12) {
-                                toolsPanel.frame(minWidth: 218)
-                                inspectorPanel.frame(minWidth: 232)
-                            }
-                            VStack(spacing: 12) {
-                                toolsPanel
-                                inspectorPanel
-                            }
-                        }
-                    }
-                    .frame(height: min(250, geometry.size.height * 0.29))
-                }
-                TimelineView(model: model)
-                AppVersionView()
+        Group {
+            if showingEditor {
+                workspace
+            } else {
+                StudioHome(
+                    identity: identity, hasOpenProject: model.clip != nil, isOpeningProject: model.isImporting, projects: model.projects,
+                    openPhotos: { pickingPhotoVideo = true }, openFiles: { importing = true },
+                    openPhotoEditor: { editingPhoto = true }, openProjects: { showingProjects = true }, openProject: openFromHome,
+                    openSettings: { editingIdentity = true }, resumeEditing: { showingEditor = true }
+                )
+                .task { await model.reloadProjects() }
             }
-            .padding(12)
         }
         .background(EditorPalette.background.ignoresSafeArea())
         .tint(EditorPalette.accent)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showingEditor)
         .fullScreenCover(isPresented: $editingPhoto) {
             PhotoPlateEditor().preferredColorScheme(.dark)
         }
-        .onChange(of: model.plateCover) { model.refreshPlateCover() }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
+        .sheet(isPresented: $editingIdentity) { StudioIdentitySettings(identity: identity) }
+        .sheet(isPresented: $showingProjects) { RecentProjectsView(model: model, onOpened: { showingEditor = true }) }
+        .sheet(item: Binding(get: { model.movieDelivery }, set: { item in
+            if item == nil { model.finishMovieDelivery(saved: false) }
+        })) { delivery in
+            MovieDeliveryPicker(delivery: delivery, completion: model.finishMovieDelivery)
+        }
+        .confirmationDialog("Rec.709 8비트 SDR로 저장", isPresented: $confirmingRec709, titleVisibility: .visible) {
+            Button("Rec.709로 계속") {
+                if rec709Timeline { model.deliverTimeline(to: rec709Target, container: rec709Container, colorPolicy: .rec709) }
+                else { model.deliverMovie(to: rec709Target, original: false, container: rec709Container, colorPolicy: .rec709, allCuts: rec709AllCuts) }
+            }
+            Button("취소", role: .cancel) { }
+        } message: {
+            Text("편집본의 비트 심도, HDR 밝기 또는 색이 달라질 수 있습니다. 해상도와 프레임 수는 저장 전에 확인합니다.")
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: importingTimelineMedia) { result in
+            let addingMedia = importingTimelineMedia
+            let relinkingMedia = relinking
+            let source = relinkSourceID
+            importingTimelineMedia = false
+            relinking = false
             switch result {
             case .success(let urls):
-                if let url = urls.first {
-                    Task { await model.importVideo { try await MediaImport.open(url) } }
+                if relinkingMedia, let url = urls.first {
+                    Task { await model.relinkTimelineMedia(source, from: url) }
+                } else if addingMedia {
+                    Task { await model.addTimelineMedia(urls) }
+                } else if let url = urls.first {
+                    Task {
+                        if await model.importVideo({ try await MediaImport.open(url) }) { showingEditor = true }
+                    }
                 }
             case .failure(let error):
                 model.showError(error)
@@ -92,12 +110,13 @@ struct EditorView: View {
             guard let item else { return }
             photoSelection = nil
             Task {
-                await model.importVideo {
+                let opened = await model.importVideo {
                     guard let video = try await item.loadTransferable(type: PhotoLibraryVideo.self) else {
                         throw MediaError.photoVideoUnavailable
                     }
                     return try await MediaImport.open(video.source)
                 }
+                if opened { showingEditor = true }
             }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: document?.contentType ?? .json, defaultFilename: exportName) { result in
@@ -112,26 +131,93 @@ struct EditorView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .onReceive(Timer.publish(every: 0.12, on: .main, in: .common).autoconnect()) { _ in
-            model.syncPlaybackTime()
+        .onChange(of: inspectorTab) { _, tab in
+            if tab != .cinematic { model.cancelCinematicSelection() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) {
-            model.playbackEnded($0)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
-            guard let item = event.object as? AVPlayerItem, item === model.player.currentItem else { return }
-            model.pause()
-            model.showError(event.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? MediaError.unreadable)
+        .modifier(EditorPlaybackEvents(model: model))
+    }
+
+    private func openFromHome(_ project: RecentProject) {
+        Task { if await model.openProject(project) { showingEditor = true } }
+    }
+
+    private var workspace: some View {
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= 800 && geometry.size.width > geometry.size.height
+            let showsPanel = !fullscreen && showInspector && model.clip != nil
+            let showsMedia = !fullscreen && cutWorkspace && model.clip != nil
+            VStack(spacing: 10) {
+                header(compact: geometry.size.width < 590)
+                if wide {
+                    HStack(spacing: 10) {
+                        if showsMedia { mediaBin.frame(width: min(238, max(166, geometry.size.width * 0.20))) }
+                        viewer
+                        if showsPanel && !cutWorkspace { inspector.frame(width: 302) }
+                    }
+                } else {
+                    viewer.frame(minHeight: 112)
+                    if showsMedia { mediaBin.frame(height: min(136, geometry.size.height * 0.16)) }
+                    else if showsPanel { inspector.frame(height: min(256, geometry.size.height * 0.35)) }
+                }
+                if model.clip != nil {
+                    if cutWorkspace && !fullscreen { SequenceTimelineView(model: model) }
+                    TimelineView(model: model, sequenceWorkspace: cutWorkspace)
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    Text(model.status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 12)
+                    AppVersionView()
+                }
+                .padding(.horizontal, 4)
+            }
+            .padding(geometry.size.width < 650 ? 10 : 16)
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            Label("MotionStudio", systemImage: "viewfinder")
-                .font(.system(.title3, design: .monospaced).weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Spacer(minLength: 0)
+    private var mediaBin: some View {
+        TimelineMediaBin(model: model) {
+            importingTimelineMedia = true
+            importing = true
+        } relink: { id in
+            relinking = true
+            relinkSourceID = id
+            importing = true
+        }
+    }
+
+    private func header(compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 10) {
+            Button {
+                model.pause()
+                fullscreen = false
+                showingEditor = false
+                Task { await model.flushProject() }
+            } label: {
+                Label("홈으로", systemImage: "house").labelStyle(.iconOnly)
+            }
+            .disabled(model.isBusy)
+            Button { editingIdentity = true } label: {
+                HStack(spacing: 10) {
+                    StudioBadge(icon: identity.icon, image: identity.customImage, size: 38)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.currentProject?.name ?? identity.displayName).font(.headline).lineLimit(1)
+                        if let name = model.clip?.metadata.fileName, !compact {
+                            Text(name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(.primary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("이름 및 아이콘 설정")
+            Spacer(minLength: 4)
             Menu {
                 Button {
                     pickingPhotoVideo = true
@@ -150,14 +236,43 @@ struct EditorView: View {
                     Label("파일 앱", systemImage: "folder")
                 }
                 .keyboardShortcut("o", modifiers: .command)
+                Button { showingProjects = true } label: {
+                    Label("프로젝트 기록", systemImage: "clock.arrow.circlepath")
+                }
+                Button { editingIdentity = true } label: {
+                    Label("앱 이름 및 아이콘", systemImage: "app.badge")
+                }
             } label: {
-                Label("열기", systemImage: "folder")
+                toolbarLabel("열기", icon: "folder", compact: compact)
             }
             .disabled(model.isBusy)
+            if model.clip != nil && !fullscreen {
+                Button { cutWorkspace = true; model.cancelCinematicSelection() } label: {
+                    toolbarLabel("컷 편집", icon: "scissors", compact: compact)
+                }
+                .tint(cutWorkspace ? EditorPalette.accent : .secondary)
+                Button { cutWorkspace = false; showInspector = true } label: {
+                    toolbarLabel("카메라 트래킹", icon: "scope", compact: compact)
+                }
+                .tint(cutWorkspace ? .secondary : EditorPalette.accent)
+            }
+            if model.clip != nil && !fullscreen && !cutWorkspace {
+                Button { showInspector.toggle() } label: {
+                    Label(showInspector ? "설정 패널 숨기기" : "설정 패널 열기", systemImage: "sidebar.trailing")
+                        .labelStyle(.iconOnly)
+                }
+            }
             fullscreenButton.disabled(model.clip == nil)
-            exportMenu
+            exportMenu(compact: compact)
         }
         .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 9))
+    }
+
+    @ViewBuilder
+    private func toolbarLabel(_ title: String, icon: String, compact: Bool) -> some View {
+        if compact { Label(title, systemImage: icon).labelStyle(.iconOnly) }
+        else { Label(title, systemImage: icon) }
     }
 
     private var fullscreenButton: some View {
@@ -171,12 +286,55 @@ struct EditorView: View {
         .buttonStyle(.bordered)
     }
 
-    private var exportMenu: some View {
+    private func exportMenu(compact: Bool) -> some View {
         Menu {
-            Button(action: model.saveMovieToPhotos) {
-                Label("동영상을 사진 앱에 저장", systemImage: "photo.badge.arrow.down")
+            Button {
+                if model.hasMovieEdits { exportEdited(to: .photos, container: .mov) }
+                else { model.deliverMovie(to: .photos, original: true) }
+            } label: {
+                Label(model.cuts.isEmpty ? "동영상을 사진 앱에 저장" : "이 컷을 사진 앱에 저장", systemImage: "photo.badge.arrow.down")
             }
-            .disabled(model.clip == nil)
+            Menu(model.cuts.isEmpty ? "편집본을 파일로 저장" : "이 컷을 파일로 저장") {
+                ForEach(VideoPhotoExport.Container.allCases) { container in
+                    Button(container.rawValue.uppercased()) { exportEdited(to: .files, container: container) }
+                }
+                Button("PNG 무손실 프레임 · Rec.709", action: model.deliverPNGFrames)
+            }
+            if !model.cuts.isEmpty {
+                Menu("전체 타임라인 저장") {
+                    Button("사진 앱 · 고품질 MOV") { exportTimeline(to: .photos, container: .mov) }
+                    Button("파일 앱 · 고품질 MOV") { exportTimeline(to: .files, container: .mov) }
+                    Button("파일 앱 · 고품질 MP4") { exportTimeline(to: .files, container: .mp4) }
+                    Button("파일 앱 · 원본 스트림 복사") { model.deliverTimeline(to: .files, streamCopy: true) }
+                        .disabled(!model.canStreamCopyTimeline)
+                    Button("파일 앱 · Rec.709 호환 MOV") { confirmRec709(to: .files, container: .mov, timeline: true) }
+                }
+                Menu("모든 컷을 개별 영상으로 저장") {
+                    Button("사진 앱 · MOV") { exportEdited(to: .photos, container: .mov, allCuts: true) }
+                    ForEach(VideoPhotoExport.Container.allCases) { container in
+                        Button("파일 앱 · \(container.rawValue.uppercased())") {
+                            exportEdited(to: .files, container: container, allCuts: true)
+                        }
+                    }
+                }
+            }
+            Button { model.deliverMovie(to: .files, original: true) } label: {
+                Label("원본 파일 그대로 복사", systemImage: "document.on.document")
+            }
+            if model.clip != nil {
+                Picker("출력 해상도", selection: $model.exportResolution) {
+                    ForEach(VideoPhotoExport.Resolution.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("출력 프레임레이트", selection: $model.exportCadence) {
+                    ForEach(VideoPhotoExport.Cadence.allCases) { Text($0.label).tag($0) }
+                }
+                Menu("Rec.709 호환 저장") {
+                    Button("사진 앱 · MOV") { confirmRec709(to: .photos, container: .mov) }
+                    Button("파일 앱 · MOV") { confirmRec709(to: .files, container: .mov) }
+                    Button("파일 앱 · MP4") { confirmRec709(to: .files, container: .mp4) }
+                }
+            }
+            Divider()
             Button { export(.json) } label: {
                 Label("추적 JSON 내보내기", systemImage: "doc.text")
             }
@@ -186,15 +344,33 @@ struct EditorView: View {
             }
             .disabled(model.result == nil)
         } label: {
-            Label("내보내기", systemImage: "square.and.arrow.up")
+            toolbarLabel("내보내기", icon: "square.and.arrow.up", compact: compact)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.borderedProminent)
         .disabled(model.isBusy || model.clip == nil)
+    }
+
+    private func exportEdited(to destination: MovieDestination, container: VideoPhotoExport.Container, allCuts: Bool = false) {
+        if model.needsRec709ForMovie { confirmRec709(to: destination, container: container, allCuts: allCuts) }
+        else { model.deliverMovie(to: destination, original: false, container: container, allCuts: allCuts) }
+    }
+
+    private func exportTimeline(to destination: MovieDestination, container: VideoPhotoExport.Container) {
+        if model.needsRec709ForMovie { confirmRec709(to: destination, container: container, timeline: true) }
+        else { model.deliverTimeline(to: destination, container: container) }
+    }
+
+    private func confirmRec709(to destination: MovieDestination, container: VideoPhotoExport.Container, allCuts: Bool = false, timeline: Bool = false) {
+        rec709Target = destination
+        rec709Container = container
+        rec709AllCuts = allCuts
+        rec709Timeline = timeline
+        confirmingRec709 = true
     }
 
     private var viewer: some View {
         Viewer(
-            model: model,
+            model: model, cinematicTools: inspectorTab == .cinematic,
             openPhotos: { pickingPhotoVideo = true },
             openFiles: { importing = true }
         )
@@ -211,24 +387,84 @@ struct EditorView: View {
                 .padding(12)
             } else if model.isSavingMovie {
                 HStack {
-                    ProgressView("사진 앱에 저장하는 중")
+                    if let progress = model.movieProgress {
+                        ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
+                            Text("내보내기 · \(progress.processed) / \(progress.total) 완료")
+                        }
+                    } else {
+                        ProgressView("내보내는 중")
+                    }
                     Button("취소", role: .cancel, action: model.cancelMovieSave)
                 }
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .padding(12)
+            } else if let progress = model.cinematicProgress ?? model.progress ?? model.cameraProgress {
+                HStack {
+                    ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
+                        let analyzer = model.cinematicStage == .subject ? model.cinematicAnalyzingEngine?.title : nil
+                        Text("\(analyzer ?? model.cinematicStage?.rawValue ?? (model.cameraProgress == nil ? "추적" : "영상 분석")) · \(progress.processed) / \(progress.total) 프레임")
+                    }
+                    Button("취소", role: .cancel) {
+                        if model.cinematicProgress != nil { model.cancelCinematic() }
+                        else if model.cameraProgress != nil { model.cancelCameraAnalysis() }
+                        else { model.cancelTracking() }
+                    }
+                }
+                .padding(12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .padding(12)
+            } else if model.isOpeningCut {
+                ProgressView("컷 추적 결과를 여는 중")
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(12)
             }
         }
     }
 
-    private var toolsPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("트래킹", systemImage: "scope")
-                .font(.headline)
-            Text(model.status)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    private var inspector: some View {
+        VStack(spacing: 0) {
+            Picker("편집 설정", selection: $inspectorTab) {
+                ForEach(InspectorTab.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding(12)
+            Divider()
+            ScrollView {
+                Group {
+                    switch inspectorTab {
+                    case .tracking: trackingControls
+                    case .adjustment: adjustmentControls
+                    case .cinematic: cinematicControls
+                    case .privacy: plateControls
+                    case .info: inspectorPanel
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+            }
+        }
+        .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(EditorPalette.line).allowsHitTesting(false) }
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var trackingControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker("영역 모양", selection: Binding(get: { model.selectionShape }, set: model.setSelectionShape)) {
+                ForEach(SubjectShape.allCases) { Text($0.title).tag($0) }
+            }
+            .disabled(model.isBusy || model.isPlaying)
+            Picker("추적 엔진", selection: $model.trackingMode) {
+                ForEach(model.selectionTrackingModes) { mode in Text(mode.title).tag(mode) }
+            }
+            .disabled(model.isBusy)
+            Button(model.isSuggestingSubject ? "추천 영역을 찾는 중" : "AI 피사체 추천", systemImage: "sparkles") {
+                Task { await model.suggestSubject() }
+            }
+            .buttonStyle(.bordered)
+            .disabled(!model.canSelect)
 
             Button {
                 model.beginTracking()
@@ -240,6 +476,7 @@ struct EditorView: View {
             .buttonStyle(.borderedProminent)
             .disabled(!model.canSelect || model.selection == nil)
 
+            if model.selection != nil { selectionControls }
             if model.selection == nil, model.result != nil {
                 Button("영역 다시 조정", action: model.editTrackedRegion)
                     .buttonStyle(.bordered)
@@ -256,47 +493,199 @@ struct EditorView: View {
                     .disabled(model.isBusy)
             }
 
-            if let progress = model.progress {
-                ProgressView(value: Double(progress.processed), total: Double(progress.total))
-                Text("\(progress.processed) / \(progress.total) 프레임")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Button("추적 취소", role: .cancel, action: model.cancelTracking)
-                    .buttonStyle(.bordered)
-            }
+        }
+    }
 
+    private var adjustmentControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            cameraControls
+            Divider()
             if model.result?.hasTrackedFrames == true {
-                Divider()
                 Toggle("피사체 고정", isOn: $model.isSubjectLockEnabled)
-                    .disabled(model.isBusy)
+                    .disabled(model.isBusy || model.activeCameraMotion != nil)
                 percentageSlider("고정 강도", value: $model.subjectLockStrength, range: 0...1)
-                    .disabled(!model.isSubjectLockEnabled || model.isBusy)
+                    .disabled(!model.isSubjectLockEnabled || model.isBusy || model.activeCameraMotion != nil)
 
+                framingControls
+
+                Divider()
                 let canBalance = model.trackingPreview?.canBalanceApproach == true
                 Toggle("접근 속도 보정", isOn: $model.isApproachBalanceEnabled)
                     .disabled(!canBalance || model.isBusy)
                 if canBalance {
                     percentageSlider("속도 보정 강도", value: $model.approachBalanceStrength, range: 0...1)
                         .disabled(!model.isApproachBalanceEnabled || model.isBusy)
-                    if model.isPlaying, model.isApproachBalanceEnabled {
-                        detail("재생 속도", "\(model.playbackRate.formatted(.number.precision(.fractionLength(2))))×")
-                    }
+                    detail("미리보기 속도", "\(model.currentPreviewSpeed.formatted(.number.precision(.fractionLength(2))))×")
                 } else {
-                    Text("피사체 크기가 커지는 구간에서 사용할 수 있습니다.")
+                    Text("피사체에 가까워지는 구간을 먼저 추적하세요.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-            }
-            if model.clip != nil {
                 Divider()
-                percentageSlider("안정화 줌", value: $model.previewZoom, range: 1...2.5)
+            }
+            Picker("화면 가장자리", selection: $model.stabilizationEdges) {
+                ForEach(StabilizationEdges.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(model.isBusy)
+            percentageSlider("안정화 줌", value: $model.previewZoom, range: StabilizationViewport.zoomRange)
+                .disabled(model.isBusy)
+            if model.result?.hasTrackedFrames == true || model.cameraMotion != nil {
+                Toggle("줌 여유 활용", isOn: $model.framing.usesCropRoom)
                     .disabled(model.isBusy)
-                plateControls
+                if model.framing.usesCropRoom {
+                    percentageSlider("줌 여유 활용 강도", value: $model.framing.cropRoomStrength, range: 0...1)
+                        .disabled(model.isBusy || model.previewZoom <= 1 || (model.activeCameraMotion == nil && !model.isSubjectLockEnabled))
+                    if model.previewZoom <= 1 {
+                        Text("안정화 줌을 100%보다 높이면 네 방향의 여유를 사용할 수 있습니다.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+        .disabled(model.activeCinematicPlan != nil)
+    }
+
+    private var cinematicControls: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            if let draft = model.cinematicSelectionDraft {
+                cinematicSelectionControls(draft: draft)
+            } else {
+                cinematicTargetControls
+                cinematicOutputControls
+            }
+        }
+    }
+
+    private func cinematicSelectionControls(draft: EditorModel.CinematicSelectionDraft) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("시네마틱 피사체 선택").font(.headline)
+            Text(model.canPickCinematicTarget ? "미리보기에서 영역을 그린 뒤 손잡이로 맞추세요." : "남길 구간에서 끝점보다 앞선 프레임으로 이동하세요.")
+                .font(.caption).foregroundStyle(.secondary)
+            Picker("영역 모양", selection: Binding(get: { model.cinematicSelectionDraft?.shape ?? draft.shape },
+                                               set: model.changeCinematicSelectionShape)) {
+                ForEach(SubjectShape.allCases) { Text($0.title).tag($0) }
+            }
+            Button("이 피사체로 분석", systemImage: "scope", action: model.finishCinematicSelection)
+                .buttonStyle(.borderedProminent)
+                .disabled(draft.region == nil || !model.canSelect || !model.canPickCinematicTarget)
+            Button("선택 취소", role: .cancel, action: model.cancelCinematicSelection)
+        }
+    }
+
+    private var cinematicTargetControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("피사체").font(.headline)
+            if let target = model.cinematicTarget {
+                Button { model.seek(to: target.frameIndex) } label: {
+                    Label("\(target.frameIndex + 1)번 프레임 · \(target.selection.shape.title)", systemImage: "scope")
+                }
+                .disabled(model.isBusy)
+                Button("직접 지정 해제", action: model.clearCinematicTarget)
+                    .font(.caption).disabled(model.isBusy)
+                if !model.canAnalyzeCinematicTarget {
+                    Text("남길 구간에서 끝점보다 앞선 프레임으로 피사체를 다시 지정하세요.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if model.cinematic?.manualTarget != target, model.cinematicProgress == nil {
+                    Text("지정한 피사체로 분석이 필요합니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("자동 선택").font(.caption).foregroundStyle(.secondary)
+            }
+            Button(model.cinematicTarget == nil ? "현재 프레임에서 피사체 선택" : "현재 프레임에서 다시 지정",
+                   systemImage: "selection.pin.in.out", action: model.beginCinematicSelection)
+                .buttonStyle(.bordered)
+                .disabled(!model.canPickCinematicTarget)
+        }
+    }
+
+    private var cinematicOutputControls: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            if CinematicTracker.available.count > 1 {
+                Picker("추적 모델", selection: $model.cinematicEngine) {
+                    ForEach(CinematicTracker.available) { Text($0.title).tag($0) }
+                }
+                .disabled(model.isBusy)
+            }
+            Button(model.cinematic == nil ? "시네마틱 분석" : "다시 분석", systemImage: "sparkles.tv", action: model.analyzeCinematic)
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isBusy || model.clip == nil || !model.canAnalyzeCinematicTarget)
+            if let edit = model.cinematic {
+                if let used = edit.trackerUsed { detail("적용된 모델", used.title) }
+                Toggle("시네마틱 적용", isOn: $model.isCinematicEnabled)
+                    .disabled(model.isBusy)
+                percentageSlider("최대 확대", value: $model.cinematicZoomLimit, range: CinematicPlan.zoomLimits)
+                    .disabled(model.isBusy || !model.isCinematicEnabled)
+                if let time = model.currentTime, model.isCinematicEnabled {
+                    let actual = edit.plan.transform(at: time, zoomLimit: model.cinematicZoomLimit).zoom
+                    detail("현재 확대", Double(actual).formatted(.percent.precision(.fractionLength(0))))
+                }
+                if edit.subject != nil {
+                    Toggle("접근 속도 보정", isOn: $model.cinematicSpeedEnabled)
+                        .disabled(model.isBusy || !model.isCinematicEnabled || model.playbackSubject?.canBalanceApproach != true)
+                }
+            } else {
+                Text("선택한 피사체와 배경 움직임을 분석합니다. 화면은 실제 영상으로 채웁니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var cameraControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if model.cameraMotion != nil {
+                Toggle("일반 영상 안정화", isOn: $model.isCameraStabilizationEnabled)
+                percentageSlider("안정화 강도", value: $model.cameraStrength, range: 0...1)
+                    .disabled(!model.isCameraStabilizationEnabled)
+            } else {
+                Button("일반 영상 안정화 분석", systemImage: "waveform.path") { model.analyzeCameraMotion() }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .disabled(model.isBusy)
+    }
+
+    private var framingControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("화면 기준 위치", selection: $model.framing.placement) {
+                ForEach(StabilizationFraming.Placement.allCases) { Text($0.title).tag($0) }
+            }
+            HStack {
+                Button(model.pointPicker == .subject ? "기준점 선택 취소" : "피사체 기준점 찍기", systemImage: "scope") {
+                    model.beginPointPick(.subject)
+                }
+                Spacer()
+                if model.framing.subject != CGPoint(x: 0.5, y: 0.5) {
+                    Button("중앙") { model.framing.subject = CGPoint(x: 0.5, y: 0.5) }
+                }
+            }
+            if model.framing.placement != .original {
+                Button(model.framing.placement == .fixed ? "화면 목표점 찍기" : "A 위치 찍기", systemImage: "plus.circle") {
+                    model.beginPointPick(.start)
+                }
+            }
+            if model.framing.placement == .move {
+                Button("B 위치 찍기", systemImage: "plus.circle") { model.beginPointPick(.end) }
+                let a = model.framing.startTime?.time ?? model.trackingPreview?.firstTime
+                let b = model.framing.endTime?.time ?? model.trackingPreview?.lastTime
+                if let a, let b {
+                    detail("이동 구간", "\(a.seconds.formatted(.number.precision(.fractionLength(2))))–\(b.seconds.formatted(.number.precision(.fractionLength(2))))초")
+                }
+                HStack {
+                    Button("현재 프레임을 A로") { model.setFramingTime(start: true) }
+                    Button("현재 프레임을 B로") { model.setFramingTime(start: false) }
+                }
+                if model.framing.startTime != nil || model.framing.endTime != nil {
+                    Button("전체 추적 구간 사용") {
+                        model.framing.startTime = nil
+                        model.framing.endTime = nil
+                    }
+                }
+            }
+        }
+        .font(.subheadline)
+        .disabled(!model.isSubjectLockEnabled || model.isBusy || model.activeCameraMotion != nil)
     }
 
     private var plateControls: some View {
@@ -335,7 +724,7 @@ struct EditorView: View {
         }
     }
 
-    private var inspectorPanel: some View {
+    private var selectionControls: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let selection = model.selection {
                 Label("피사체 영역", systemImage: "viewfinder.rectangular")
@@ -356,8 +745,12 @@ struct EditorView: View {
                     }
                     .disabled(!model.canSelect)
                 }
-                Divider()
             }
+        }
+    }
+
+    private var inspectorPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
             Label("영상 정보", systemImage: "info.circle").font(.headline)
             if let clip = model.clip {
                 let metadata = clip.metadata
@@ -371,7 +764,8 @@ struct EditorView: View {
                 detail("코덱", metadata.codec)
                 detail("비트 심도", metadata.bitsPerComponent.map { "\($0)-bit" } ?? "미표기")
                 detail("색 원색", metadata.colorPrimaries ?? "미표기")
-                detail("전달 함수", metadata.transferFunction ?? "미표기")
+                detail("전달 함수", VideoFormat.isXVYCCTransfer(metadata.transferFunction)
+                    ? "xvYCC · IEC 61966-2-4" : (metadata.transferFunction ?? "미표기"))
                 detail("색 행렬", metadata.yCbCrMatrix ?? "미표기")
                 detail("오디오", metadata.hasAudio ? "있음" : "없음")
 
@@ -382,6 +776,13 @@ struct EditorView: View {
                         detail("추적", "시작 프레임")
                     case .tracked:
                         detail("신뢰도", sample.confidence?.formatted(.percent.precision(.fractionLength(0))) ?? "미표기")
+                        if let motion = sample.motion {
+                            detail("재투영 오차", "\(motion.reprojectionErrorPixels.formatted(.number.precision(.fractionLength(2)))) px")
+                            detail("유효 특징점", "\(motion.inlierCount) / \(motion.candidateCount)")
+                            detail("원본 회전", "\(motion.rotationDegrees.formatted(.number.precision(.fractionLength(1))))°")
+                            detail("크기 변화", motion.scale.formatted(.percent.precision(.fractionLength(0))))
+                            if motion.reacquired { detail("추적", "템플릿 재탐색") }
+                        }
                     case .lost:
                         detail("추적", "피사체 놓침")
                     }
@@ -392,9 +793,6 @@ struct EditorView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(EditorPalette.surface, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

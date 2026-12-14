@@ -1,0 +1,114 @@
+name: Upload direct IPA parts
+description: Split an existing IPA into temporary artifacts small enough for direct transfer
+inputs:
+  ipa:
+    description: Path to the existing IPA file
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Prepare optional direct IPA parts
+      shell: bash
+      env:
+        IPA_PATH: ${{ inputs.ipa }}
+      run: |
+        mkdir -p build/ipa-parts
+        split -a 2 -b 30m "$IPA_PATH" build/ipa-parts/part-
+        test ! -e build/ipa-parts/part-am
+        openssl dgst -sha256 "$IPA_PATH"
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-aa') != '' }}
+      with:
+        name: MotionStudio-IPA-aa
+        path: build/ipa-parts/part-aa
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-ab') != '' }}
+      with:
+        name: MotionStudio-IPA-ab
+        path: build/ipa-parts/part-ab
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-ac') != '' }}
+      with:
+        name: MotionStudio-IPA-ac
+        path: build/ipa-parts/part-ac
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-ad') != '' }}
+      with:
+        name: MotionStudio-IPA-ad
+        path: build/ipa-parts/part-ad
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-ae') != '' }}
+      with:
+        name: MotionStudio-IPA-ae
+        path: build/ipa-parts/part-ae
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-af') != '' }}
+      with:
+        name: MotionStudio-IPA-af
+        path: build/ipa-parts/part-af
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-ag') != '' }}
+      with:
+        name: MotionStudio-IPA-ag
+        path: build/ipa-parts/part-ag
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-ah') != '' }}
+      with:
+        name: MotionStudio-IPA-ah
+        path: build/ipa-parts/part-ah
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-ai') != '' }}
+      with:
+        name: MotionStudio-IPA-ai
+        path: build/ipa-parts/part-ai
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-aj') != '' }}
+      with:
+        name: MotionStudio-IPA-aj
+        path: build/ipa-parts/part-aj
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-ak') != '' }}
+      with:
+        name: MotionStudio-IPA-ak
+        path: build/ipa-parts/part-ak
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: ${{ hashFiles('build/ipa-parts/part-al') != '' }}
+      with:
+        name: MotionStudio-IPA-al
+        path: build/ipa-parts/part-al
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error

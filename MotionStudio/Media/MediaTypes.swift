@@ -28,6 +28,7 @@ struct VideoMetadata: Codable, Equatable {
     let transferFunction: String?
     let yCbCrMatrix: String?
     let hasAudio: Bool
+    var isHDR: Bool? = nil
 }
 
 struct VideoClip {
@@ -37,6 +38,7 @@ struct VideoClip {
     let metadata: VideoMetadata
     let geometry: VideoGeometry
     let frames: FrameIndex
+    let videoRange: CMTimeRange
 }
 
 enum MediaError: LocalizedError {

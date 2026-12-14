@@ -11,12 +11,13 @@ struct ApproachSpeedCurve {
         let duration = last.time - first.time
         guard duration >= 0.5 else { return nil }
 
+        guard samples.allSatisfy({ $0.size.width > 0 && $0.size.height > 0 }) else { return nil }
         let sizes = samples.map { log(sqrt($0.size.width * $0.size.height)) }
         let growth = sizes[sizes.count - 1] - sizes[0]
         guard growth >= log(1.08) else { return nil }
 
         let averageSpeed = growth / duration
-        let window: CGFloat = 0.28
+        let window: CGFloat = 0.46
         var left = 0
         var right = 1
         var rates: [CGFloat] = []

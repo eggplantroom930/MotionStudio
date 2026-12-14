@@ -6,14 +6,22 @@ struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer
     let tracking: TrackingPreview?
     let strength: Double
-    let zoom: CGFloat
+    let viewport: StabilizationViewport
+    let compositesViewport: Bool
+    let framing: StabilizationFraming
+    let cameraMotion: CameraStabilization?
+    let cameraStrength: Double
+    let cinematicPlan: CinematicPlan?
+    let cinematicZoomLimit: CGFloat
 
     func makeUIView(context: Context) -> PlayerView {
         PlayerView(frame: .zero)
     }
 
     func updateUIView(_ view: PlayerView, context: Context) {
-        view.configure(player: player, tracking: tracking, strength: strength, zoom: zoom)
+        view.configure(player: player, tracking: tracking, strength: strength, viewport: viewport,
+                       compositesViewport: compositesViewport, framing: framing, cameraMotion: cameraMotion,
+                       cameraStrength: cameraStrength, cinematicPlan: cinematicPlan, cinematicZoomLimit: cinematicZoomLimit)
     }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
@@ -22,19 +30,26 @@ struct PlayerSurface: UIViewRepresentable {
 
     final class PlayerView: UIView {
         private let playerLayer = AVPlayerLayer()
-        private let regionLayer = CALayer()
+        private let regionLayer = CAShapeLayer()
         private var displayLink: CADisplayLink?
         private var tracking: TrackingPreview?
         private var strength = 0.0
-        private var zoom: CGFloat = 1
+        private var viewport = StabilizationViewport(zoom: 1, edges: .black)
+        private var compositesViewport = false
+        private var framing = StabilizationFraming()
+        private var cameraMotion: CameraStabilization?
+        private var cameraStrength = 1.0
+        private var cinematicPlan: CinematicPlan?
+        private var cinematicZoomLimit: CGFloat = CinematicPlan.defaultLimit
 
         override init(frame: CGRect) {
             super.init(frame: frame)
             clipsToBounds = true
             playerLayer.videoGravity = .resizeAspect
-            regionLayer.borderColor = UIColor(EditorPalette.accent).cgColor
-            regionLayer.borderWidth = 2
-            regionLayer.cornerRadius = 2
+            regionLayer.strokeColor = UIColor(EditorPalette.accent).cgColor
+            regionLayer.fillColor = nil
+            regionLayer.lineWidth = 2
+            regionLayer.lineJoin = .round
             regionLayer.isHidden = true
             layer.addSublayer(playerLayer)
             layer.addSublayer(regionLayer)
@@ -44,11 +59,19 @@ struct PlayerSurface: UIViewRepresentable {
             fatalError("PlayerView is created by PlayerSurface")
         }
 
-        func configure(player: AVPlayer, tracking: TrackingPreview?, strength: Double, zoom: CGFloat) {
+        func configure(player: AVPlayer, tracking: TrackingPreview?, strength: Double, viewport: StabilizationViewport,
+                       compositesViewport: Bool, framing: StabilizationFraming, cameraMotion: CameraStabilization?,
+                       cameraStrength: Double, cinematicPlan: CinematicPlan?, cinematicZoomLimit: CGFloat) {
             if playerLayer.player !== player { playerLayer.player = player }
             self.tracking = tracking
             self.strength = strength
-            self.zoom = zoom
+            self.viewport = viewport
+            self.compositesViewport = compositesViewport
+            self.framing = framing
+            self.cameraMotion = cameraMotion
+            self.cameraStrength = cameraStrength
+            self.cinematicPlan = cinematicPlan
+            self.cinematicZoomLimit = cinematicZoomLimit
             updateDisplayLink()
             if displayLink == nil { updateTracking() }
         }
@@ -59,6 +82,7 @@ struct PlayerSurface: UIViewRepresentable {
             CATransaction.setDisableActions(true)
             playerLayer.bounds = CGRect(origin: .zero, size: bounds.size)
             playerLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            regionLayer.frame = bounds
             CATransaction.commit()
             updateTracking()
         }
@@ -70,12 +94,14 @@ struct PlayerSurface: UIViewRepresentable {
 
         func detachPlayer() {
             tracking = nil
+            cameraMotion = nil
+            cinematicPlan = nil
             updateDisplayLink()
             playerLayer.player = nil
         }
 
         private func updateDisplayLink() {
-            guard window != nil, tracking != nil else {
+            guard window != nil, tracking != nil || cameraMotion != nil || cinematicPlan != nil else {
                 displayLink?.invalidate()
                 displayLink = nil
                 return
@@ -94,12 +120,15 @@ struct PlayerSurface: UIViewRepresentable {
 
             let videoRect = playerLayer.videoRect
             let time = playerLayer.player?.currentTime() ?? .invalid
-            let frame = videoRect.isEmpty ? nil : tracking?.frame(at: time, strength: strength)
-            let viewport = ViewportTransform(translation: frame?.translation ?? .zero, zoom: zoom)
-            let transform = viewport.centered(in: videoRect.size)
+            let frame = videoRect.isEmpty ? nil : tracking?.frame(at: time, strength: strength, cropMargin: viewport.cropMargin,
+                                                                 framing: framing, zoom: viewport.zoom)
+            let translation = cameraMotion?.translation(at: time, strength: cameraStrength, margin: viewport.cropMargin,
+                                                        framing: framing) ?? frame?.translation ?? .zero
+            let position = cinematicPlan?.transform(at: time, zoomLimit: cinematicZoomLimit) ?? viewport.transform(translation: translation)
+            let transform = compositesViewport ? CGAffineTransform.identity : position.centered(in: videoRect.size)
             if playerLayer.affineTransform() != transform { playerLayer.setAffineTransform(transform) }
 
-            guard let region = frame?.region.map(viewport.visibleRegion) else {
+            guard let region = frame?.region.map(position.visibleRegion) else {
                 regionLayer.isHidden = true
                 return
             }
@@ -109,7 +138,18 @@ struct PlayerSurface: UIViewRepresentable {
                 width: region.width * videoRect.width,
                 height: region.height * videoRect.height
             )
-            if regionLayer.frame != box { regionLayer.frame = box }
+            if let outline = frame?.outline {
+                let path = CGMutablePath()
+                path.addLines(between: outline.map { point in
+                    let visible = position.visiblePoint(for: point)
+                    return CGPoint(x: videoRect.minX + visible.x * videoRect.width,
+                                   y: videoRect.minY + visible.y * videoRect.height)
+                })
+                path.closeSubpath()
+                regionLayer.path = path
+            } else {
+                regionLayer.path = CGPath(roundedRect: box, cornerWidth: 2, cornerHeight: 2, transform: nil)
+            }
             if regionLayer.isHidden { regionLayer.isHidden = false }
         }
     }

@@ -18,8 +18,14 @@ enum PhotoLibrarySave {
     }
 
     static func save(_ url: URL, type: PHAssetResourceType) async throws {
+        try await save([url], type: type)
+    }
+
+    static func save(_ urls: [URL], type: PHAssetResourceType) async throws {
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetCreationRequest.forAsset().addResource(with: type, fileURL: url, options: nil)
+            for url in urls {
+                PHAssetCreationRequest.forAsset().addResource(with: type, fileURL: url, options: nil)
+            }
         }
     }
 }

@@ -1,0 +1,67 @@
+name: Validate tracking models
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: cotracker3
+            upstream: https://github.com/facebookresearch/co-tracker.git
+            commit: 82e02e8029753ad4ef13cf06be7f4fc5facdda4d
+            checkpoint: https://huggingface.co/facebook/cotracker3/resolve/main/scaled_offline.pth
+            hash: 2670d4562ed69326dda775a26e54883925cd11b6fc9b24cb7aa9f8078bce7834
+          - engine: tapir
+            upstream: https://github.com/google-deepmind/tapnet.git
+            commit: ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
+            checkpoint: https://storage.googleapis.com/dm-tapnet/bootstap/bootstapir_checkpoint_v2.pt
+            hash: 8493c7a69e02c85b9382fbb3c7b8b539b36bc08ede744b9e99feb739a0129f4b
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        id: tracker-cache
+        with:
+          path: build/ai-models
+          key: ai-model-${{ matrix.engine }}-${{ matrix.commit }}-${{ matrix.hash }}-${{ hashFiles('scripts/ai/export-trackers.py', 'scripts/ai/requirements.txt') }}
+      - uses: actions/setup-python@v5
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - name: Export and compare with the official checkpoint
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
+        env:
+          ENGINE: ${{ matrix.engine }}
+          UPSTREAM: ${{ matrix.upstream }}
+          SOURCE_COMMIT: ${{ matrix.commit }}
+          CHECKPOINT: ${{ matrix.checkpoint }}
+          CHECKPOINT_HASH: ${{ matrix.hash }}
+        run: |
+          set -euo pipefail
+          python -m pip install torch==2.7.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r scripts/ai/requirements.txt
+          git clone --filter=blob:none "$UPSTREAM" "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach "$SOURCE_COMMIT"
+          curl --fail --location --silent --show-error --retry 3 -o "$RUNNER_TEMP/checkpoint" "$CHECKPOINT"
+          if [[ -n "$CHECKPOINT_HASH" ]]; then
+            echo "$CHECKPOINT_HASH  $RUNNER_TEMP/checkpoint" | sha256sum -c -
+          fi
+          python scripts/ai/export-trackers.py "$ENGINE" --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/checkpoint" --out build/ai-models
+      - name: Publish validation results in the run summary
+        run: cat build/ai-models/${{ matrix.engine }}.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracker-${{ matrix.engine }}
+          path: build/ai-models/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

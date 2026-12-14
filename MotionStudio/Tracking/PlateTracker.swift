@@ -2,7 +2,7 @@ import AVFoundation
 import CoreImage
 import Vision
 
-struct PlateTrackResult {
+struct PlateTrackResult: Codable, Equatable {
     let regions: [[CGRect]]
 
     var hasDetections: Bool { regions.contains { !$0.isEmpty } }
