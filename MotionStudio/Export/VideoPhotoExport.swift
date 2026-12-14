@@ -129,7 +129,9 @@ enum VideoPhotoExport {
             let source = request.sourceImage
             let index = frames.index(atOrBefore: time)
             let regions = appearance.plates?.masks(at: index) ?? []
-            let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover)
+            let layers = appearance.plates?.layers(at: index) ?? []
+            let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover,
+                                               layers: layers, sourceSize: clip.geometry.displaySize)
             if let plan = appearance.cinematicPlan {
                 let transform = plan.transform(at: time, zoomLimit: appearance.cinematicZoomLimit)
                 let result = renderSourceViewport(masked, transform: transform)

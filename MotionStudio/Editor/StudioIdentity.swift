@@ -112,6 +112,7 @@ struct StudioBadge: View {
 
 struct StudioIdentitySettings: View {
     @ObservedObject var identity: StudioIdentity
+    @ObservedObject var models: EditorModel
     @Environment(\.dismiss) private var dismiss
     @State private var selection: PhotosPickerItem?
     @State private var error: String?
@@ -121,6 +122,12 @@ struct StudioIdentitySettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("AI 및 분석") {
+                    NavigationLink("AI 모델 관리 및 벤치마크") {
+                        PrivacyModelManager(clip: models.clip, frame: models.frameIndex, cameraModel: $models.trackingMode,
+                                            pointModel: $models.cinematicEngine, onChange: { models.privacyModelRevision += 1 })
+                    }
+                }
                 Section("작업 화면") {
                     HStack(spacing: 14) {
                         StudioBadge(icon: identity.icon, image: identity.customImage, size: 54)

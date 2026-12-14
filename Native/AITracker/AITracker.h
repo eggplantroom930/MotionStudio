@@ -17,3 +17,22 @@ int32_t ms_ai_run(MSAITracker *tracker, float *video, float *queries, float *poi
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct MSPrivacyDetector MSPrivacyDetector;
+typedef struct {
+    float x1, y1, x2, y2, score;
+} MSPrivacyDetection;
+
+MSPrivacyDetector *ms_privacy_open(const char *path, int32_t edge, int32_t family);
+void ms_privacy_close(MSPrivacyDetector *detector);
+// The caller supplies planar RGB [0,1] for YOLOv9, or planar BGR [0,255] for YuNet.
+int32_t ms_privacy_run(MSPrivacyDetector *detector, float *image, float threshold,
+                       MSPrivacyDetection *detections, size_t capacity);
+
+#ifdef __cplusplus
+}
+#endif

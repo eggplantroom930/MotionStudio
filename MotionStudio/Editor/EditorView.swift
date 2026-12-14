@@ -42,6 +42,9 @@ struct EditorView: View {
     @State private var rec709Container: VideoPhotoExport.Container = .mov
     @State private var rec709AllCuts = false
     @State private var rec709Timeline = false
+    @State private var showingModels = false
+    @State private var reviewingExport = false
+    @State private var pendingExport: (() -> Void)?
 
     var body: some View {
         Group {
@@ -63,7 +66,27 @@ struct EditorView: View {
         .fullScreenCover(isPresented: $editingPhoto) {
             PhotoPlateEditor().preferredColorScheme(.dark)
         }
-        .sheet(isPresented: $editingIdentity) { StudioIdentitySettings(identity: identity) }
+        .sheet(isPresented: $editingIdentity) { StudioIdentitySettings(identity: identity, models: model) }
+        .sheet(isPresented: $showingModels) {
+            PrivacyModelManager(clip: model.clip, frame: model.frameIndex, cameraModel: $model.trackingMode,
+                                pointModel: $model.cinematicEngine, onChange: { model.privacyModelRevision += 1 })
+        }
+        .confirmationDialog("내보내기 전 가림 검토", isPresented: $reviewingExport, titleVisibility: .visible) {
+            Button("타임라인에서 검토") {
+                pendingExport = nil
+                inspectorTab = .privacy
+                showInspector = true
+                if let frame = model.privacyReviewFrame { model.seek(to: frame) }
+            }
+            Button("검토 없이 내보내기", role: .destructive) {
+                let export = pendingExport
+                pendingExport = nil
+                export?()
+            }
+            Button("취소", role: .cancel) { pendingExport = nil }
+        } message: {
+            Text("아직 검토하지 않은 가림 구간이 있습니다. 검출되지 않은 번호판이나 얼굴, 추적 실패 또는 약한 가림으로 원본 정보가 보일 수 있습니다.")
+        }
         .sheet(isPresented: $showingProjects) { RecentProjectsView(model: model, onOpened: { showingEditor = true }) }
         .sheet(item: Binding(get: { model.movieDelivery }, set: { item in
             if item == nil { model.finishMovieDelivery(saved: false) }
@@ -289,7 +312,7 @@ struct EditorView: View {
     private func exportMenu(compact: Bool) -> some View {
         Menu {
             Button {
-                if model.hasMovieEdits { exportEdited(to: .photos, container: .mov) }
+                if model.hasMovieEdits || model.privacyReviewFrame != nil { exportEdited(to: .photos, container: .mov) }
                 else { model.deliverMovie(to: .photos, original: true) }
             } label: {
                 Label(model.cuts.isEmpty ? "동영상을 사진 앱에 저장" : "이 컷을 사진 앱에 저장", systemImage: "photo.badge.arrow.down")
@@ -298,7 +321,7 @@ struct EditorView: View {
                 ForEach(VideoPhotoExport.Container.allCases) { container in
                     Button(container.rawValue.uppercased()) { exportEdited(to: .files, container: container) }
                 }
-                Button("PNG 무손실 프레임 · Rec.709", action: model.deliverPNGFrames)
+                Button("PNG 무손실 프레임 · Rec.709") { withPrivacyReview { model.deliverPNGFrames() } }
             }
             if !model.cuts.isEmpty {
                 Menu("전체 타임라인 저장") {
@@ -307,7 +330,7 @@ struct EditorView: View {
                     Button("파일 앱 · 고품질 MP4") { exportTimeline(to: .files, container: .mp4) }
                     Button("파일 앱 · 원본 스트림 복사") { model.deliverTimeline(to: .files, streamCopy: true) }
                         .disabled(!model.canStreamCopyTimeline)
-                    Button("파일 앱 · Rec.709 호환 MOV") { confirmRec709(to: .files, container: .mov, timeline: true) }
+                    Button("파일 앱 · Rec.709 호환 MOV") { withPrivacyReview(allSources: true) { confirmRec709(to: .files, container: .mov, timeline: true) } }
                 }
                 Menu("모든 컷을 개별 영상으로 저장") {
                     Button("사진 앱 · MOV") { exportEdited(to: .photos, container: .mov, allCuts: true) }
@@ -329,9 +352,9 @@ struct EditorView: View {
                     ForEach(VideoPhotoExport.Cadence.allCases) { Text($0.label).tag($0) }
                 }
                 Menu("Rec.709 호환 저장") {
-                    Button("사진 앱 · MOV") { confirmRec709(to: .photos, container: .mov) }
-                    Button("파일 앱 · MOV") { confirmRec709(to: .files, container: .mov) }
-                    Button("파일 앱 · MP4") { confirmRec709(to: .files, container: .mp4) }
+                    Button("사진 앱 · MOV") { withPrivacyReview { confirmRec709(to: .photos, container: .mov) } }
+                    Button("파일 앱 · MOV") { withPrivacyReview { confirmRec709(to: .files, container: .mov) } }
+                    Button("파일 앱 · MP4") { withPrivacyReview { confirmRec709(to: .files, container: .mp4) } }
                 }
             }
             Divider()
@@ -351,13 +374,23 @@ struct EditorView: View {
     }
 
     private func exportEdited(to destination: MovieDestination, container: VideoPhotoExport.Container, allCuts: Bool = false) {
-        if model.needsRec709ForMovie { confirmRec709(to: destination, container: container, allCuts: allCuts) }
-        else { model.deliverMovie(to: destination, original: false, container: container, allCuts: allCuts) }
+        withPrivacyReview(allSources: allCuts) {
+            if model.needsRec709ForMovie { confirmRec709(to: destination, container: container, allCuts: allCuts) }
+            else { model.deliverMovie(to: destination, original: false, container: container, allCuts: allCuts) }
+        }
     }
 
     private func exportTimeline(to destination: MovieDestination, container: VideoPhotoExport.Container) {
-        if model.needsRec709ForMovie { confirmRec709(to: destination, container: container, timeline: true) }
-        else { model.deliverTimeline(to: destination, container: container) }
+        withPrivacyReview(allSources: true) {
+            if model.needsRec709ForMovie { confirmRec709(to: destination, container: container, timeline: true) }
+            else { model.deliverTimeline(to: destination, container: container) }
+        }
+    }
+
+    private func withPrivacyReview(allSources: Bool = false, _ export: @escaping () -> Void) {
+        guard model.hasUnreviewedPrivacy(allSources: allSources) else { export(); return }
+        pendingExport = export
+        reviewingExport = true
     }
 
     private func confirmRec709(to destination: MovieDestination, container: VideoPhotoExport.Container, allCuts: Bool = false, timeline: Bool = false) {
@@ -370,7 +403,7 @@ struct EditorView: View {
 
     private var viewer: some View {
         Viewer(
-            model: model, cinematicTools: inspectorTab == .cinematic,
+            model: model, cinematicTools: inspectorTab == .cinematic, privacyTools: inspectorTab == .privacy,
             openPhotos: { pickingPhotoVideo = true },
             openFiles: { importing = true }
         )
@@ -378,7 +411,7 @@ struct EditorView: View {
             if let progress = model.plateProgress {
                 HStack {
                     ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
-                        Text("번호판 찾는 중")
+                        Text("가림 분석 중")
                     }
                     Button("취소", role: .cancel, action: model.cancelPlateScan)
                 }
@@ -437,7 +470,7 @@ struct EditorView: View {
                     case .tracking: trackingControls
                     case .adjustment: adjustmentControls
                     case .cinematic: cinematicControls
-                    case .privacy: plateControls
+                    case .privacy: PrivacyInspector(model: model, openModels: { showingModels = true })
                     case .info: inspectorPanel
                     }
                 }
@@ -688,26 +721,6 @@ struct EditorView: View {
         .disabled(!model.isSubjectLockEnabled || model.isBusy || model.activeCameraMotion != nil)
     }
 
-    private var plateControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("번호판 가리기", systemImage: "rectangle.inset.filled")
-                .font(.headline)
-            Picker("가리기 방식", selection: $model.plateCover) {
-                ForEach(PlateCover.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            Button("번호판 자동 찾기") { model.scanPlates() }
-                .buttonStyle(.bordered)
-            Button("선택 영역도 가리기") { model.scanPlates(manual: true) }
-                .buttonStyle(.bordered)
-                .disabled(model.selection == nil || model.isPlaying)
-            if model.plateMasks != nil {
-                Button("가림 초기화", role: .destructive, action: model.clearPlateMasks)
-                    .buttonStyle(.bordered)
-            }
-        }
-        .disabled(model.isBusy)
-    }
 
     private func percentageSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         let percentage = value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))

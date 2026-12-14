@@ -22,18 +22,19 @@ enum PreviewFrame {
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
     static func image(in clip: VideoClip, at time: CMTime, masks: [CGRect] = [], cover: PlateCover = .mosaic,
-                      quality: Quality = .auto) async throws -> CGImage {
+                      quality: Quality = .auto, layers: [PrivacyLayer] = []) async throws -> CGImage {
         let edge = max(1, quality.edge(for: clip.geometry.displaySize, automatic: 2048))
         do {
-            return try await image(in: clip.asset, at: time, masks: masks, cover: cover, maximumEdge: edge)
+            return try await image(in: clip.asset, at: time, masks: masks, cover: cover, maximumEdge: edge, layers: layers, sourceSize: clip.geometry.displaySize)
         } catch {
             try Task.checkCancellation()
-            return try decodedImage(in: clip, at: time, masks: masks, cover: cover, maximumEdge: edge)
+            return try decodedImage(in: clip, at: time, masks: masks, cover: cover, maximumEdge: edge, layers: layers)
         }
     }
 
     static func image(
-        in asset: AVAsset, at time: CMTime, masks: [CGRect] = [], cover: PlateCover = .mosaic, maximumEdge: CGFloat = 2048
+        in asset: AVAsset, at time: CMTime, masks: [CGRect] = [], cover: PlateCover = .mosaic, maximumEdge: CGFloat = 2048,
+        layers: [PrivacyLayer] = [], sourceSize: CGSize? = nil
     ) async throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -47,11 +48,11 @@ enum PreviewFrame {
             generator.cancelAllCGImageGeneration()
         }
         guard CMTimeCompare(result.actualTime, time) == 0 else { throw MediaError.frameUnavailable }
-        if masks.isEmpty { return result.image }
-        return try rendered(CIImage(cgImage: result.image), masks: masks, cover: cover)
+        if masks.isEmpty && layers.isEmpty { return result.image }
+        return try rendered(CIImage(cgImage: result.image), masks: masks, cover: cover, layers: layers, sourceSize: sourceSize ?? CGSize(width: result.image.width, height: result.image.height))
     }
 
-    private static func decodedImage(in clip: VideoClip, at time: CMTime, masks: [CGRect], cover: PlateCover, maximumEdge: CGFloat) throws -> CGImage {
+    private static func decodedImage(in clip: VideoClip, at time: CMTime, masks: [CGRect], cover: PlateCover, maximumEdge: CGFloat, layers: [PrivacyLayer]) throws -> CGImage {
         let lookback = CMTime(value: 1, timescale: 2)
         let start = max(clip.videoRange.start, CMTimeSubtract(time, lookback))
         let decoder = try VideoDecoder(asset: clip.asset, track: clip.track, start: start)
@@ -63,14 +64,14 @@ enum PreviewFrame {
                 let oriented = CIImage(cvPixelBuffer: frame.pixels).oriented(clip.geometry.exifOrientation)
                 let scale = min(1, maximumEdge / max(oriented.extent.width, oriented.extent.height))
                 let preview = oriented.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                return try rendered(preview, masks: masks, cover: cover)
+                return try rendered(preview, masks: masks, cover: cover, layers: layers, sourceSize: clip.geometry.displaySize)
             }
             if let image { return image }
         }
     }
 
-    private static func rendered(_ source: CIImage, masks: [CGRect], cover: PlateCover) throws -> CGImage {
-        let masked = PlateRedaction.render(source, regions: masks, cover: cover)
+    private static func rendered(_ source: CIImage, masks: [CGRect], cover: PlateCover, layers: [PrivacyLayer], sourceSize: CGSize) throws -> CGImage {
+        let masked = PlateRedaction.render(source, regions: masks, cover: cover, layers: layers, sourceSize: sourceSize)
         guard let image = context.createCGImage(masked, from: source.extent) else { throw MediaError.frameUnavailable }
         return image
     }

@@ -23,6 +23,12 @@ final class EditorModel: ObservableObject {
     @Published private(set) var progress: TrackingProgress?
     @Published private(set) var plateProgress: TrackingProgress?
     @Published private(set) var plateMasks: PlateTrackResult?
+    @Published var privacySelection: UUID?
+    @Published var privacyDrawing: PrivacyShape.Form?
+    @Published var privacySettings = PrivacyAnalysis()
+    @Published var privacyModelRevision = 0
+    private var privacyUndo: [String: [PlateTrackResult]] = [:]
+    private var privacyRedo: [String: [PlateTrackResult]] = [:]
     @Published var plateCover: PlateCover = .mosaic { didSet { scheduleProjectSave() } }
     @Published private(set) var isSavingMovie = false
     @Published private(set) var movieProgress: TrackingProgress?
@@ -314,6 +320,10 @@ final class EditorModel: ObservableObject {
         result = currentCut?.tracking ?? edits.tracking
         trackingPreview = motion
         let look = sourceLooks[TimelineSource.key(currentSourceID)]
+        privacySelection = nil
+        privacyDrawing = nil
+        privacyUndo.removeAll()
+        privacyRedo.removeAll()
         plateMasks = look?.masks ?? edits.masks
         plateCover = edits.cover
         trackingMode = edits.trackingMode
@@ -888,6 +898,8 @@ final class EditorModel: ObservableObject {
                     player.replaceCurrentItem(with: item)
                     previewCache.removeAllObjects()
                     let look = sourceLooks[key] ?? .init()
+                    privacySelection = nil
+                    privacyDrawing = nil
                     plateMasks = look.masks
                     cameraMotion = look.camera
                     isCameraStabilizationEnabled = look.cameraEnabled
@@ -1252,13 +1264,14 @@ final class EditorModel: ObservableObject {
         }
         preview = nil
         let masks = plateMasks?.masks(at: frameIndex) ?? []
+        let layers = plateMasks?.layers(at: frameIndex) ?? []
         let cover = plateCover
         let quality = previewQuality
         previewLoading = true
         previewTask = Task {
             do {
                 if coalesce { try await Task.sleep(for: .milliseconds(35)) }
-                let image = try await PreviewFrame.image(in: clip, at: currentTime, masks: masks, cover: cover, quality: quality)
+                let image = try await PreviewFrame.image(in: clip, at: currentTime, masks: masks, cover: cover, quality: quality, layers: layers)
                 guard !Task.isCancelled else { return }
                 previewCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
                 preview = image
@@ -1320,57 +1333,207 @@ final class EditorModel: ObservableObject {
         trackingTask?.cancel()
     }
 
-    func scanPlates(manual: Bool = false) {
-        guard let clip, !isBusy else { return }
-        let region = manual ? subjectSelection : nil
-        if manual, region == nil { return }
-        pause()
-        let start = manual ? frameIndex : 0
-        plateProgress = TrackingProgress(processed: 0, total: clip.frames.timestamps.count - start)
-        status = manual ? "지정한 가림 영역을 추적하는 중입니다." : "영상에서 번호판을 찾는 중입니다."
-        plateTask = Task {
-            defer {
-                plateProgress = nil
-                plateTask = nil
+    enum PrivacyScope: String, CaseIterable, Identifiable {
+        case frame = "현재 프레임", cut = "선택한 컷", source = "원본 전체"
+        var id: Self { self }
+    }
+
+    var privacyObjects: [PrivacyMask] { plateMasks?.objects ?? [] }
+    var selectedPrivacyMask: PrivacyMask? { privacyObjects.first { $0.id == privacySelection } }
+    var currentPrivacySample: PrivacySample? { selectedPrivacyMask?.sample(at: frameIndex) }
+    private var privacyHistoryKey: String { TimelineSource.key(currentSourceID) }
+
+    var canUndoPrivacy: Bool { !(privacyUndo[privacyHistoryKey] ?? []).isEmpty && !isBusy }
+    var canRedoPrivacy: Bool { !(privacyRedo[privacyHistoryKey] ?? []).isEmpty && !isBusy }
+
+    private func installPrivacy(_ document: PlateTrackResult, remember: Bool = true, invalidateReview: Bool = true) {
+        if remember {
+            privacyUndo[privacyHistoryKey, default: []].append(plateMasks ?? PlateTrackResult())
+            if privacyUndo[privacyHistoryKey, default: []].count > 20 {
+                privacyUndo[privacyHistoryKey]?.removeFirst()
             }
+            privacyRedo[privacyHistoryKey] = nil
+        }
+        var next = document
+        if invalidateReview { next.invalidateReview() }
+        plateMasks = next
+        if !privacyObjects.contains(where: { $0.id == privacySelection }) { privacySelection = nil }
+        refreshPlateCover()
+        scheduleProjectSave()
+    }
+
+    func undoPrivacy() {
+        guard !isBusy, let value = privacyUndo[privacyHistoryKey]?.popLast() else { return }
+        privacyRedo[privacyHistoryKey, default: []].append(plateMasks ?? PlateTrackResult())
+        installPrivacy(value, remember: false, invalidateReview: false)
+    }
+
+    func redoPrivacy() {
+        guard !isBusy, let value = privacyRedo[privacyHistoryKey]?.popLast() else { return }
+        privacyUndo[privacyHistoryKey, default: []].append(plateMasks ?? PlateTrackResult())
+        installPrivacy(value, remember: false, invalidateReview: false)
+    }
+
+    func scanPrivacy(_ kind: PrivacyKind, scope: PrivacyScope, region: CGRect? = nil) {
+        guard let clip, !isBusy, hasTimelineSelection, playheadGap == nil else { return }
+        pause()
+        let range: ClosedRange<Int>
+        switch scope {
+        case .frame: range = frameIndex...frameIndex
+        case .cut: range = keptFrames
+        case .source: range = 0...(clip.frames.timestamps.count - 1)
+        }
+        var analysis = privacySettings
+        analysis.roi = region
+        let model = PrivacyModel.selected(for: kind)
+        let defaultMethod: TrackingMode = kind == .plate ? .opticalFlowPlanar : .vision
+        let mode: TrackingMode = TrackingMode.available.contains(defaultMethod) ? defaultMethod : .vision
+        plateProgress = TrackingProgress(processed: 0, total: range.count)
+        status = "\(model.title) 분석 중"
+        plateTask = Task {
+            defer { plateProgress = nil; plateTask = nil }
             do {
-                let masks: PlateTrackResult
-                if let region {
-                    let manual = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: region.bounds,
-                                                                displayOutline: region.trackingOutline) {
-                        self.plateProgress = $0
-                    }
-                    let existing = plateMasks ?? PlateTrackResult(regions: Array(repeating: [], count: clip.frames.timestamps.count))
-                    masks = existing.adding(manual, geometry: clip.geometry)
-                } else {
-                    masks = try await PlateTracker.scan(clip: clip) { self.plateProgress = $0 }
+                let analysis = try await PrivacyTracker.scan(clip: clip, range: range, model: model, settings: analysis, mode: mode) {
+                    self.plateProgress = $0
                 }
                 try Task.checkCancellation()
-                plateMasks = masks
-                refreshPlateCover()
-                scheduleProjectSave()
-                status = masks.hasDetections
-                    ? "가려진 영상을 재생해 확인하세요. 빠진 영역은 직접 추가할 수 있습니다."
-                    : "번호판을 찾지 못했습니다. 가릴 영역을 선택한 뒤 직접 추가하세요."
-            } catch is CancellationError {
-                status = "번호판 추적을 취소했습니다."
-            } catch {
-                status = "번호판 추적 중 오류가 발생했습니다."
-                showError(error)
-            }
+                var document = plateMasks ?? PlateTrackResult()
+                document.mergeAnalysis(analysis)
+                installPrivacy(document)
+                status = (analysis.objects ?? []).isEmpty
+                    ? "\(kind.title)을 찾지 못했습니다. 누락된 영역을 확인하세요."
+                    : "\(kind.title) \(analysis.objects?.count ?? 0)개 발견 · 내보내기 전에 가림 상태를 확인하세요."
+            } catch is CancellationError { status = "가림 분석을 취소했습니다." }
+            catch { status = "가림 분석을 완료하지 못했습니다."; showError(error) }
         }
     }
 
-    func cancelPlateScan() {
-        plateTask?.cancel()
+    func createPrivacyMask(_ shape: PrivacyShape, kind: PrivacyKind = .object) {
+        guard !isBusy, shape.isDrawable else { return }
+        var document = plateMasks ?? PlateTrackResult()
+        let mode: TrackingMode = TrackingMode.available.contains(.opticalFlowPlanar) ? .opticalFlowPlanar : .vision
+        let mask = PrivacyMask(name: "\(kind.title) \(privacyObjects.count + 1)", kind: kind, trackingMode: mode,
+                               samples: [PrivacySample(frame: frameIndex, shape: shape, confidence: nil, state: .manual)])
+        document.objects = privacyObjects + [mask]
+        privacySelection = mask.id
+        privacyDrawing = nil
+        installPrivacy(document)
+    }
+
+    func updatePrivacy(_ id: UUID, remember: Bool = true, _ edit: (inout PrivacyMask) -> Void) {
+        guard !isBusy, var document = plateMasks, var objects = document.objects,
+              let index = objects.firstIndex(where: { $0.id == id }) else { return }
+        edit(&objects[index])
+        document.objects = objects
+        installPrivacy(document, remember: remember)
+    }
+
+    func editPrivacyShape(_ shape: PrivacyShape) {
+        guard let mask = selectedPrivacyMask, !mask.locked, shape.isDrawable else { return }
+        let existing = mask.sample(at: frameIndex)?.effect
+        let sample = PrivacySample(frame: frameIndex, shape: shape, confidence: nil, state: .manual, effect: existing)
+        updatePrivacy(mask.id) { $0.set(sample) }
+    }
+
+    func duplicatePrivacy(_ mask: PrivacyMask) {
+        guard !isBusy, var document = plateMasks else { return }
+        var copy = mask
+        copy.id = UUID()
+        copy.name += " 복사본"
+        document.objects = privacyObjects + [copy]
+        privacySelection = copy.id
+        installPrivacy(document)
+    }
+
+    func deletePrivacy(_ mask: PrivacyMask) {
+        guard !isBusy, !mask.locked, var document = plateMasks else { return }
+        document.objects = privacyObjects.filter { $0.id != mask.id }
+        installPrivacy(document)
+    }
+
+    func applyPrivacyEffect(_ effect: PrivacyEffect, kind: PrivacyKind?) {
+        guard !isBusy, var document = plateMasks else { return }
+        document.objects = privacyObjects.map { original in
+            guard !original.locked, kind == nil || original.kind == kind else { return original }
+            var mask = original
+            mask.effect = effect
+            return mask
+        }
+        installPrivacy(document)
+    }
+
+    func jumpPrivacyKeyframe(next: Bool) {
+        guard let selectedPrivacyMask else { return }
+        let keys = selectedPrivacyMask.samples.filter { $0.state == .manual }
+        let selected = next ? keys.first(where: { $0.frame > frameIndex }) : keys.last(where: { $0.frame < frameIndex })
+        if let selected { seek(to: selected.frame) }
+    }
+
+    func retrackPrivacy(_ direction: PrivacyDirection, betweenKeys: Bool) {
+        guard let clip, !isBusy, let object = selectedPrivacyMask, !object.locked,
+              var seed = object.sample(at: frameIndex), seed.shape != nil, keptFrames.contains(frameIndex) else { return }
+        pause()
+        seed.state = .manual
+        let limit = keptFrames
+        let previous = betweenKeys ? object.samples.last { $0.state == .manual && $0.frame < seed.frame }?.frame : nil
+        let following = betweenKeys ? object.samples.first { $0.state == .manual && $0.frame > seed.frame }?.frame : nil
+        let range = max(limit.lowerBound, previous ?? limit.lowerBound)...min(limit.upperBound, following ?? limit.upperBound)
+        let settings = privacySettings
+        plateProgress = TrackingProgress(processed: 0, total: range.count)
+        plateTask = Task {
+            defer { plateProgress = nil; plateTask = nil }
+            do {
+                let tracked = try await PrivacyTracker.retrack(object, seed: seed, in: clip, range: range,
+                                                               direction: direction, settings: settings) { self.plateProgress = $0 }
+                try Task.checkCancellation()
+                var document = plateMasks ?? PlateTrackResult()
+                document.objects = privacyObjects.map { $0.id == tracked.id ? tracked : $0 }
+                installPrivacy(document)
+                status = "선택한 마스크를 추적했습니다."
+            } catch is CancellationError { status = "가림 추적을 취소했습니다." }
+            catch { showError(error) }
+        }
     }
 
     func clearPlateMasks() {
         guard !isBusy else { return }
-        plateMasks = nil
-        refreshPlateCover()
-        status = "번호판 가림을 초기화했습니다."
-        scheduleProjectSave()
+        installPrivacy(PlateTrackResult())
+        status = "가림 영역을 초기화했습니다."
+    }
+
+    func cancelPlateScan() { plateTask?.cancel() }
+
+    var privacyReviewFrame: Int? {
+        guard let document = plateMasks, document.hasDetections || !document.reviewKinds.isEmpty else { return nil }
+        return keptFrames.first(where: document.review(at:))
+    }
+
+    func jumpPrivacyIssue() {
+        guard let document = plateMasks else { return }
+        let indices = keptFrames
+        let start = min(indices.upperBound, frameIndex + 1)
+        if let next = (start...indices.upperBound).first(where: document.needsReview(at:)) ??
+            (indices.lowerBound...start).first(where: document.needsReview(at:)) {
+            seek(to: next)
+        } else { status = "표시된 추적 오류나 미분석 구간이 없습니다." }
+    }
+
+    func confirmPrivacyReview() {
+        guard !isBusy, var document = plateMasks else { return }
+        document.reviewed = (document.reviewed ?? []) + [keptFrames]
+        installPrivacy(document, remember: false, invalidateReview: false)
+    }
+
+    func hasUnreviewedPrivacy(allSources: Bool) -> Bool {
+        if privacyReviewFrame != nil { return true }
+        guard allSources else { return false }
+        return recordedCuts.contains { cut in
+            let key = TimelineSource.key(cut.sourceID)
+            let masks = cut.sourceID == currentSourceID ? plateMasks : sourceLooks[key]?.masks
+            guard let masks, masks.hasDetections || !masks.reviewKinds.isEmpty else { return false }
+            let range = cut.trim.first...max(cut.trim.first, cut.trim.last)
+            return range.contains(where: masks.review(at:))
+        }
     }
 
     func refreshPlateCover() {

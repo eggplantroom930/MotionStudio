@@ -4,6 +4,7 @@ import SwiftUI
 struct Viewer: View {
     @ObservedObject var model: EditorModel
     let cinematicTools: Bool
+    let privacyTools: Bool
     let openPhotos: () -> Void
     let openFiles: () -> Void
     @GestureState private var dragSelection: SubjectSelection?
@@ -52,7 +53,7 @@ struct Viewer: View {
                         let outline = (selected == nil ? trackingFrame?.outline : selected?.trackingOutline)?.map(transform.visiblePoint(for:))
                         FrameViewportView(image: frame, transform: transform, edges: viewport.edges)
 
-                        if let region {
+                        if let region, !privacyTools {
                             RegionOutline(region: region, outline: outline, size: size,
                                           isSelection: selected != nil && (!cinematicTools || picking),
                                           vertexHandles: selected?.shape.editsVertices == true)
@@ -68,7 +69,14 @@ struct Viewer: View {
                         if let dragPoint {
                             marker("plus.viewfinder", at: dragPoint, in: size, color: .white)
                         }
-                        if model.canSelect, model.pointPicker != nil {
+                        if model.canSelect, privacyTools {
+                            PrivacyCanvas(objects: model.privacyObjects, frame: model.frameIndex, selection: model.privacySelection,
+                                          drawing: model.privacyDrawing, size: size, transform: transform,
+                                          select: { model.privacySelection = $0 }, finished: { shape in
+                                              if model.privacyDrawing != nil { model.createPrivacyMask(shape) }
+                                              else { model.editPrivacyShape(shape) }
+                                          })
+                        } else if model.canSelect, model.pointPicker != nil {
                             Color.clear.contentShape(Rectangle())
                                 .gesture(pointGesture(in: size, transform: transform))
                                 .accessibilityHidden(true)
