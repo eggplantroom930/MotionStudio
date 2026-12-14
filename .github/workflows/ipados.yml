@@ -10,7 +10,7 @@ on:
       runner_image:
         description: macOS runner image for a manual build
         type: choice
-        options: [macos-26, macos-15]
+        options: [macos-26, macos-15, macos-26-intel]
         default: macos-26
       with_ai:
         description: Also package the CoTracker3 and BootsTAPIR weights for noncommercial use
@@ -53,7 +53,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ (inputs.direct_ipa || inputs.source_ipa_run) && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}${{ inputs.tests_only && '-tests' || '' }}${{ inputs.with_extra_ai && '-extra-ai' || '' }}
+  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ (inputs.direct_ipa || inputs.source_ipa_run) && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}${{ inputs.runner_image == 'macos-26-intel' && '-intel' || '' }}${{ inputs.tests_only && '-tests' || '' }}${{ inputs.with_extra_ai && '-extra-ai' || '' }}
   cancel-in-progress: true
 
 jobs:
