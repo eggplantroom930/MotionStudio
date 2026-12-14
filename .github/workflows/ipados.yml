@@ -16,6 +16,10 @@ on:
         description: Also package the CoTracker3 and BootsTAPIR weights for noncommercial use
         type: boolean
         default: true
+      with_extra_ai:
+        description: Also package standard TAPIR and the windowed Online BootsTAPIR model
+        type: boolean
+        default: false
       direct_ipa:
         description: Upload additional temporary IPA parts for direct file delivery
         type: boolean
@@ -49,7 +53,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ (inputs.direct_ipa || inputs.source_ipa_run) && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}${{ inputs.tests_only && '-tests' || '' }}
+  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ (inputs.direct_ipa || inputs.source_ipa_run) && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}${{ inputs.tests_only && '-tests' || '' }}${{ inputs.with_extra_ai && '-extra-ai' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -57,8 +61,14 @@ jobs:
     if: ${{ !inputs.source_ipa_run && (github.event_name != 'workflow_dispatch' || inputs.with_ai) }}
     uses: ./.github/workflows/ai-trackers.yml
 
+  additional-tracking-models:
+    if: ${{ !inputs.source_ipa_run && inputs.with_extra_ai }}
+    uses: ./.github/workflows/ai-trackers.yml
+    with:
+      additional_models: true
+
   build:
-    needs: tracking-models
+    needs: [tracking-models, additional-tracking-models]
     if: ${{ always() && !cancelled() && !inputs.source_ipa_run }}
     runs-on: ${{ inputs.runner_image || 'macos-26' }}
     timeout-minutes: 45
@@ -67,11 +77,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
-        if: needs.tracking-models.result != 'skipped'
+        if: needs.tracking-models.result != 'skipped' || needs.additional-tracking-models.result != 'skipped'
         with:
           pattern: tracker-*
           merge-multiple: true
           path: build/ai-models
+      - name: Check requested additional point models
+        if: inputs.with_extra_ai
+        run: |
+          test -s build/ai-models/tapir-standard.onnx
+          test -s build/ai-models/tapir-online-boots.onnx
       - name: Fetch ONNX Runtime for iPadOS
         run: scripts/ai/fetch-runtime.sh
       - name: Resolve native build tools
@@ -131,9 +146,9 @@ jobs:
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
           printf '%s  %s\n' 8c49adf3e771ccc900af7e1355405c3c885022108c5a877dbfb1b230f931c151 "$app/xfeat.onnx" | shasum -a 256 -c -
-          for model in cotracker3 tapir; do
+          for model in cotracker3 tapir tapir-standard tapir-online-boots; do
             if test -f "build/ai-models/$model.onnx"; then
-              test -s "$app/$model.onnx"
+              cmp -s "build/ai-models/$model.onnx" "$app/$model.onnx"
             fi
           done
           scripts/package-ipa.sh "$app" build/MotionStudio.ipa "$MOTIONSTUDIO_DISPLAY_NAME"

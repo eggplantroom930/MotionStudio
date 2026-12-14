@@ -1,7 +1,7 @@
 import AVFoundation
 
 enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
-    case highest, openCV, openCVSpatial, openCVXFeat, coTracker3, tapir
+    case highest, openCV, openCVSpatial, openCVXFeat, coTracker3, tapir, tapirStandard, tapirOnlineBoots
     var id: Self { self }
 
     var title: String {
@@ -12,6 +12,8 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         case .openCVXFeat: "입체 물체 · XFeat 복귀 모델"
         case .coTracker3: "CoTracker3"
         case .tapir: "TAPIR (BootsTAPIR v2)"
+        case .tapirStandard: "표준 TAPIR"
+        case .tapirOnlineBoots: "Online BootsTAPIR · 구간 분석"
         }
     }
 
@@ -19,15 +21,19 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .coTracker3: "cotracker3"
         case .tapir: "tapir"
+        case .tapirStandard: "tapir-standard"
+        case .tapirOnlineBoots: "tapir-online-boots"
         default: nil
         }
     }
+
+    static let pointModels: [Self] = [.coTracker3, .tapir, .tapirStandard, .tapirOnlineBoots]
 
     static var available: [Self] {
         let classical: [Self] = [.highest, .openCV, .openCVSpatial]
         #if MOTIONSTUDIO_AI
         let recovery: [Self] = TrackingMode.xfeatURL != nil ? [.openCVXFeat] : []
-        return classical + recovery + [Self.coTracker3, .tapir].filter { $0.modelURL != nil }
+        return classical + recovery + pointModels.filter { $0.modelURL != nil }
         #else
         return classical
         #endif

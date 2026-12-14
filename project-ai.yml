@@ -14,6 +14,12 @@ targets:
       - path: build/ai-models/tapir.onnx
         buildPhase: resources
         optional: true
+      - path: build/ai-models/tapir-standard.onnx
+        buildPhase: resources
+        optional: true
+      - path: build/ai-models/tapir-online-boots.onnx
+        buildPhase: resources
+        optional: true
       - path: ThirdParty/XFeat/xfeat.onnx
         buildPhase: resources
       - path: ThirdParty/XFeat-LICENSE.txt

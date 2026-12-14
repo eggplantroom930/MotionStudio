@@ -11,7 +11,7 @@ final class OpenCVTrackingTests: XCTestCase {
     func testBundledCinematicModelsTrackAVFoundationFrames() async throws {
         let clip = try await openFixture("opencv-motion")
         let selection = SubjectSelection(shape: .rectangle, bounds: seedRegion)
-        let engines = [CinematicTracker.coTracker3, .tapir].filter { $0.modelURL != nil }
+        let engines = CinematicTracker.pointModels.filter { $0.modelURL != nil }
         guard !engines.isEmpty else { throw XCTSkip("This build did not package point tracker checkpoints.") }
         for engine in engines {
             let result = try await AIPointTrackingEngine.track(clip: clip, frames: 0...12, selection: selection, engine: engine) { _ in }

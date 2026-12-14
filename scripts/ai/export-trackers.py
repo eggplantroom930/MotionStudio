@@ -71,7 +71,8 @@ class TAPIR(nn.Module):
     def __init__(self, checkpoint, variant):
         super().__init__()
         from tapnet.torch.tapir_model import TAPIR as UpstreamTAPIR
-        self.model = UpstreamTAPIR(pyramid_level=1, extra_convs=variant != "tapir-standard",
+        standard = variant == "tapir-standard"
+        self.model = UpstreamTAPIR(pyramid_level=0 if standard else 1, extra_convs=not standard,
                                   use_casual_conv=variant == "tapir-online-boots")
         if checkpoint:
             self.model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)

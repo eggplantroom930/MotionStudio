@@ -7,7 +7,15 @@ on:
         description: Validate the additional official TAPIR and SAM 2.1 checkpoints
         type: boolean
         default: false
+      verify_sam2:
+        description: Run the SAM 2.1 video reference separately from model conversion
+        type: boolean
+        default: true
   workflow_call:
+    inputs:
+      additional_models:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,28 +90,41 @@ jobs:
         include:
           - engine: tapir-standard
             checkpoint: https://storage.googleapis.com/dm-tapnet/tapir_checkpoint_panning.pt
+            hash: 628611c656b3bd65d4a70fbf5526b62afe82d1b085ce6044685287fb78509daa
           - engine: tapir-online-boots
             checkpoint: https://storage.googleapis.com/dm-tapnet/bootstap/causal_bootstapir_checkpoint.pt
+            hash: 87c1e752cf5ce56e3e2f7da460aeb4d40fc826d04ef2939bade86a5c7495377f
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        id: tracker-cache
+        with:
+          path: build/ai-models
+          key: extra-ai-${{ matrix.engine }}-ceedd60-${{ matrix.hash }}-${{ hashFiles('scripts/ai/export-trackers.py', 'scripts/ai/requirements.txt') }}
       - uses: actions/setup-python@v5
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
         with:
           python-version: '3.12'
       - name: Convert and validate the official PyTorch checkpoint
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
         env:
           ENGINE: ${{ matrix.engine }}
           CHECKPOINT: ${{ matrix.checkpoint }}
+          CHECKPOINT_HASH: ${{ matrix.hash }}
         run: |
           set -euo pipefail
           git clone --filter=blob:none https://github.com/google-deepmind/tapnet.git "$RUNNER_TEMP/upstream"
           git -C "$RUNNER_TEMP/upstream" checkout --detach ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
           curl -fLsS --retry 3 "$CHECKPOINT" -o "$RUNNER_TEMP/checkpoint"
-          sha256sum "$RUNNER_TEMP/checkpoint"
+          printf '%s  %s\n' "$CHECKPOINT_HASH" "$RUNNER_TEMP/checkpoint" | sha256sum -c -
           python -m pip install torch==2.7.1+cpu --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r scripts/ai/requirements.txt
           python scripts/ai/export-trackers.py "$ENGINE" --upstream "$RUNNER_TEMP/upstream" \
             --weights "$RUNNER_TEMP/checkpoint" --out build/ai-models
-          cat "build/ai-models/$ENGINE.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the validation results
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: cat "build/ai-models/$ENGINE.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: tracker-${{ matrix.engine }}
@@ -113,7 +134,7 @@ jobs:
           compression-level: 0
 
   sam2-video-reference:
-    if: ${{ inputs.additional_models }}
+    if: ${{ inputs.additional_models && inputs.verify_sam2 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -128,7 +149,8 @@ jobs:
           git -C "$RUNNER_TEMP/upstream" checkout --detach 2b90b9f5ceec907a1c18123530e92e794ad901a4
           curl -fLsS --retry 3 https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt \
             -o "$RUNNER_TEMP/sam2.1_hiera_tiny.pt"
-          sha256sum "$RUNNER_TEMP/sam2.1_hiera_tiny.pt"
+          printf '%s  %s\n' 7402e0d864fa82708a20fbd15bc84245c2f26dff0eb43a4b5b93452deb34be69 \
+            "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" | sha256sum -c -
           python -m pip install torch==2.7.1+cpu torchvision==0.22.1+cpu --index-url https://download.pytorch.org/whl/cpu
           python -m pip install 'numpy==1.26.4' 'pillow==11.2.1' 'hydra-core==1.3.2' 'iopath==0.1.10' 'tqdm==4.67.1'
           mkdir -p build
