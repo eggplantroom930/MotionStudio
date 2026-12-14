@@ -185,9 +185,8 @@ jobs:
           git -C "$RUNNER_TEMP/upstream" checkout --detach ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
           curl -fLsS --retry 3 https://storage.googleapis.com/dm-tapnet/causal_tapir_checkpoint.npy \
             -o "$RUNNER_TEMP/causal_tapir_checkpoint.npy"
-          sha256sum "$RUNNER_TEMP/causal_tapir_checkpoint.npy"
           python -m pip install 'jax[cpu]==0.4.38' 'dm-haiku==0.0.13' 'numpy==1.26.4' \
-            'chex==0.1.87' 'optax==0.2.4' 'einshape==1.0' 'dm-tree==0.1.9'
+            'chex==0.1.87' 'optax==0.2.4' 'einshape==1.0' 'einops==0.8.1' 'dm-tree==0.1.9'
           mkdir -p build
           python scripts/ai/verify-online-tapir.py --upstream "$RUNNER_TEMP/upstream" \
             --weights "$RUNNER_TEMP/causal_tapir_checkpoint.npy" | tee build/online-tapir-reference.json

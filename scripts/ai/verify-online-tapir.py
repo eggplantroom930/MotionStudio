@@ -2,8 +2,9 @@
 """Run Google DeepMind's standard Online TAPIR with recurrent state on CPU."""
 
 import argparse
-from pathlib import Path
+import hashlib
 import json
+from pathlib import Path
 import sys
 from time import perf_counter
 
@@ -36,7 +37,12 @@ def main():
     from tapnet.models import tapir_model
     from tapnet.utils import model_utils
 
-    checkpoint = np.load(args.weights, allow_pickle=True).item()
+    with args.weights.open("rb") as weights:
+        checkpoint_sha256 = hashlib.file_digest(weights, "sha256").hexdigest()
+        if checkpoint_sha256 != "6e1083f074f840ca6dc9b72e7c895eae3f4d266644dbbc6d3c3a852192855012":
+            raise RuntimeError("Unexpected SHA-256 for the official Online TAPIR checkpoint")
+        weights.seek(0)
+        checkpoint = np.load(weights, allow_pickle=True).item()
     model = tapir_model.ParameterizedTAPIR(checkpoint["params"], checkpoint["state"], tapir_kwargs={
         "use_causal_conv": True, "bilinear_interp_with_depthwise_conv": False, "pyramid_level": 0,
     })
@@ -73,6 +79,7 @@ def main():
     if not np.isfinite(error).all() or median > 10:
         raise RuntimeError(f"Official standard Online TAPIR translation median was {median:.2f} px")
     print(json.dumps({"backend": "official standard Online TAPIR JAX CPU", "frames": len(points),
+                      "checkpoint_sha256": checkpoint_sha256,
                       "median_pixels": median, "visible_points": int(np.count_nonzero(visible)),
                       "cpu_seconds_including_jit": perf_counter() - started}, indent=2))
 
