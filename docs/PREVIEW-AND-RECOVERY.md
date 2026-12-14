@@ -20,7 +20,9 @@
 | XFeat 복귀 모델 | VerLab 공식 체크포인트를 희소 특징점 ONNX로 변환했습니다. ONNX 빌드의 일반 추적 및 시네마틱에서 선택할 수 있습니다. Linux에서 공식 모델 그래프, ONNX 및 앱의 C++ 복귀 경로를 검증했습니다. |
 | YOLOv9 번호판 감지 6종 | 현재 C++ 추론 어댑터와 ONNX Runtime 기준 결과를 Linux에서 다시 대조했습니다. |
 | YuNet, CoTracker3, BootsTAPIR v2 | 기존 실행 경로를 유지합니다. GitHub Actions는 포인트 가중치 포함 옵션과 관계없이 감지용 ONNX Runtime을 연결합니다. 포인트 가중치가 없는 설치본에서는 모델 관리에 표시합니다. |
-| SAM 2.1 영상, 표준 TAPIR 및 온라인 TAPIR 계열 | 공식 가중치 다운로드 요청이 개발 환경에서 HTTP 403을 반환했습니다. 이번 변경에서 변환이나 새 모델 패키징을 확인하지 못했습니다. |
+| 표준 TAPIR 및 Online BootsTAPIR | GitHub Linux에서 SHA-256을 고정한 공식 가중치의 ONNX 변환과 추론 대조를 통과했습니다. 선택형 `with_extra_ai` 빌드에 연결했습니다. |
+| SAM 2.1 Tiny | GitHub Linux에서 공식 PyTorch 영상 예측기가 첫 프레임의 마스크를 이후 일곱 프레임에 전파하는 것을 확인했습니다. iPad에서 사용할 변환 모델과 메모리 상태 런타임이 필요합니다. |
+| 표준 Online TAPIR | upstream에서 JAX 체크포인트를 제공합니다. 이 체크포인트의 iPad용 변환은 미완료입니다. |
 
 Linux에서 6프레임 가림과 비슷하게 보이는 다른 물체를 포함한 합성 입체 영상을 검증했습니다. 입체 모드는 피사체가 보이는 40프레임을 추적했고 다시 보이는 첫 프레임에 복귀했습니다. 기존 고정밀 모드는 가림 앞의 20프레임을 추적했습니다. 입체 모드의 중심 RMS는 480×320 기준 4.47픽셀이었습니다. 저장소의 별도 인코딩 가림 영상에서도 미추적 프레임 13~15를 건너뛰고 16프레임에 복귀했습니다. XFeat도 같은 합성 영상에서 40프레임을 추적했고 첫 복귀 프레임을 찾았습니다. 중심 RMS는 12.90픽셀로, 이 영상에서는 OpenCV 입체 모드의 위치 오차가 더 작았습니다. 이 수치는 실촬영 영상, iPad 속도 또는 검출률을 나타내지 않습니다.
 
@@ -49,4 +51,10 @@ python scripts/ai/export-xfeat.py --upstream /path/to/accelerated_features \
 `project-ai.yml`은 이미 검증한 `ThirdParty/XFeat/xfeat.onnx`를 설치본에 포함합니다. ARM64 빌드는 앱에 포함한 파일의 SHA-256을 검사합니다. ONNX 빌드에서는 추적 엔진의 **입체 물체 · XFeat 복귀 모델**을 선택합니다. 카메라 위치가 안정적으로 잡히는 동안에는 OpenCV로 추적하고, 물체를 놓치면 검증된 XFeat 특징점으로 같은 물체를 다시 찾습니다. [라이선스](../THIRD_PARTY_NOTICES.md)
 
 
-이 작업 환경에서 Swift 구문, 빌드 구성 파일 및 네이티브 추론을 확인했습니다. iPadOS 컴파일과 시뮬레이터 실행은 macOS Runner가 필요합니다. 현재 코드의 macOS 26 작업은 GitHub 계정 결제 또는 지출 한도 문제로 시작되지 않았습니다. macOS 15에서도 같은 코드를 요청했으며 설치본 생성 여부는 Actions에서 확인할 수 있습니다. iPad 실기기의 제스처, 실촬영 영상의 추적 정확도 및 성능은 미검증입니다. [macOS 26 빌드](https://github.com/eggplantroom930/MotionStudio/actions/runs/49304588591) · [macOS 15 빌드](https://github.com/eggplantroom930/MotionStudio/actions/runs/49303879914)
+### 추가 모델 검증
+
+`Validate tracking models`에서 `additional_models`를 켜면 공식 TAPIR 가중치를 SHA-256으로 확인하고, 16프레임·256×256·9점 입력의 ONNX 결과를 공식 PyTorch 결과와 비교합니다. 표준 TAPIR의 최대 좌표 차이는 0.00591픽셀, Online BootsTAPIR는 0.00088픽셀이었습니다. 가림 뒤의 합성 정답에 대한 RMS는 각각 0.79픽셀과 0.50픽셀이었습니다. Online BootsTAPIR는 뒤쪽 영상이 바뀌어도 앞쪽 8프레임의 추론이 동일했습니다. 앱은 이 모델을 겹치는 16프레임 구간으로 사용하며 구간 사이에 공식 라이브 예제의 숨은 상태를 넘기지 않습니다. 두 모델 모두 명시적으로 선택할 수 있으며 시네마틱 자동 모드의 기존 모델 순서를 유지합니다. [모델 검증 실행](https://github.com/eggplantroom930/MotionStudio/actions/runs/49307807047)
+
+`verify_sam2`를 켜면 SAM 2.1 Tiny 공식 영상 예측기를 CPU에서 실행합니다. 첫 프레임의 마스크를 입력한 뒤 움직이는 대상을 일곱 프레임에 추적했습니다. 이 합성 샘플에서 마스크 교집합 대비 합집합 비율의 중앙값은 1.0이었습니다. iPad 추론이나 실제 가림 영상의 측정값은 별도입니다. [영상 예측 보고서](https://github.com/eggplantroom930/MotionStudio/actions/runs/49307180477/artifacts/16762346917)
+
+저장소 공개 전 GitHub의 결제 또는 지출 한도 문제로 macOS 및 Linux 작업이 시작되지 않았습니다. 공개 후 macOS 26과 Linux에서 작업이 실행됐습니다. 실제 iPad 설치와 제스처는 시뮬레이터 및 호스트 테스트와 별개입니다. [공개 후 macOS 재실행](https://github.com/eggplantroom930/MotionStudio/actions/runs/49304588591)

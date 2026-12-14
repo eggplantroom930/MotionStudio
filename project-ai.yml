@@ -8,18 +8,10 @@ targets:
         GCC_PREPROCESSOR_DEFINITIONS: '$(inherited) MS_AI_ONNX=1'
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) MOTIONSTUDIO_OPENCV MOTIONSTUDIO_AI'
     sources:
-      - path: build/ai-models/cotracker3.onnx
+      - path: build/ai-models
+        type: group
+        excludes: ['*.json']
         buildPhase: resources
-        optional: true
-      - path: build/ai-models/tapir.onnx
-        buildPhase: resources
-        optional: true
-      - path: build/ai-models/tapir-standard.onnx
-        buildPhase: resources
-        optional: true
-      - path: build/ai-models/tapir-online-boots.onnx
-        buildPhase: resources
-        optional: true
       - path: ThirdParty/XFeat/xfeat.onnx
         buildPhase: resources
       - path: ThirdParty/XFeat-LICENSE.txt
@@ -41,9 +33,9 @@ targets:
     sources:
       - path: MotionStudioTests/Fixtures/moving-plate-first.png
         buildPhase: resources
-      - path: build/privacy-test-models/yolo-v9-t-416-license-plates-end2end.onnx
+      - path: build/privacy-test-models
+        type: group
         buildPhase: resources
-        optional: true
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) MOTIONSTUDIO_OPENCV MOTIONSTUDIO_AI'
