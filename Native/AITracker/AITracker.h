@@ -36,3 +36,22 @@ int32_t ms_privacy_run(MSPrivacyDetector *detector, float *image, float threshol
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct MSXFeat MSXFeat;
+typedef struct {
+    float x, y, score;
+    float descriptor[64];
+} MSXFeatPoint;
+
+MSXFeat *ms_xfeat_open(const char *path);
+void ms_xfeat_close(MSXFeat *session);
+// One 384 × 384 grayscale image in row-major order, values in [0, 255].
+int32_t ms_xfeat_run(MSXFeat *session, float *image, MSXFeatPoint *features, size_t capacity);
+
+#ifdef __cplusplus
+}
+#endif

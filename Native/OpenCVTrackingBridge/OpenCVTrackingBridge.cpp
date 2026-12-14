@@ -1,4 +1,7 @@
 #include "OpenCVTrackingBridge.h"
+#if defined(MS_AI_ONNX)
+#include "../AITracker/AITracker.h"
+#endif
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/features2d.hpp>
@@ -66,6 +69,9 @@ struct MSOpenCVTracker {
     cv::Mat previous;
     cv::Mat transform;
     cv::Ptr<cv::ORB> orb;
+#if defined(MS_AI_ONNX)
+    std::unique_ptr<MSXFeat, decltype(&ms_xfeat_close)> xfeat{nullptr, ms_xfeat_close};
+#endif
     Appearance initialAppearance;
     Appearance recentAppearance;
     bool lost = false;
@@ -116,9 +122,11 @@ struct MSOpenCVTracker {
         transform = cv::Mat::eye(3, 3, CV_64F);
         replenish(gray);
         if (settings.recover) {
-            orb = cv::ORB::create(500, 1.2f, 8, 12, 0, 2, cv::ORB::HARRIS_SCORE, 23, 10);
-            if (settings.spatial) {
-                orb = cv::ORB::create(1100, 1.2f, 8, 9, 0, 2, cv::ORB::HARRIS_SCORE, 23, 9);
+            if (!neuralAppearance()) {
+                orb = cv::ORB::create(500, 1.2f, 8, 12, 0, 2, cv::ORB::HARRIS_SCORE, 23, 10);
+                if (settings.spatial) {
+                    orb = cv::ORB::create(1100, 1.2f, 8, 9, 0, 2, cv::ORB::HARRIS_SCORE, 23, 9);
+                }
             }
             initialAppearance = appearance(gray);
         }
@@ -157,46 +165,86 @@ struct MSOpenCVTracker {
         return matches;
     }
 
-    Appearance appearance(const cv::Mat& gray) const {
-        Appearance reference;
+    bool neuralAppearance() const {
+#if defined(MS_AI_ONNX)
+        return xfeat != nullptr;
+#else
+        return false;
+#endif
+    }
+
+    Appearance detectAppearance(const cv::Mat& gray, const cv::Mat& mask = {}) const {
+        Appearance result;
+#if defined(MS_AI_ONNX)
+        if (xfeat) {
+            constexpr int edge = 384;
+            const double scale = static_cast<double>(edge) / std::max(gray.cols, gray.rows);
+            const cv::Size resized(std::max(1, cvRound(gray.cols * scale)), std::max(1, cvRound(gray.rows * scale)));
+            const cv::Rect inset((edge - resized.width) / 2, (edge - resized.height) / 2, resized.width, resized.height);
+            cv::Mat image(edge, edge, CV_32F, cv::Scalar(114));
+            cv::Mat raster;
+            cv::resize(gray, raster, resized, 0, 0, scale < 1 ? cv::INTER_AREA : cv::INTER_LINEAR);
+            raster.convertTo(image(inset), CV_32F);
+            std::vector<MSXFeatPoint> features(1024);
+            const auto count = ms_xfeat_run(xfeat.get(), image.ptr<float>(), features.data(), features.size());
+            if (count < 0) return result;
+            const auto sx = static_cast<float>(gray.cols) / resized.width;
+            const auto sy = static_cast<float>(gray.rows) / resized.height;
+            for (int index = 0; index < count; ++index) {
+                const auto &feature = features[index];
+                const cv::Point2f point((feature.x - inset.x + 0.5f) * sx - 0.5f, (feature.y - inset.y + 0.5f) * sy - 0.5f);
+                if (!contains(gray.size(), point)) continue;
+                if (!mask.empty() && !mask.at<uint8_t>(static_cast<int>(point.y), static_cast<int>(point.x))) continue;
+                result.anchors.push_back(point);
+                result.descriptors.push_back(cv::Mat(1, 64, CV_32F, features[index].descriptor));
+            }
+            return result;
+        }
+#endif
         std::vector<cv::KeyPoint> keys;
-        orb->detectAndCompute(gray, regionMask(gray.size(), maskedArea()), keys, reference.descriptors);
-        std::vector<cv::Point2f> points;
-        cv::KeyPoint::convert(keys, points);
-        if (!points.empty()) cv::perspectiveTransform(points, reference.anchors, transform.inv());
+        orb->detectAndCompute(gray, mask, keys, result.descriptors);
+        cv::KeyPoint::convert(keys, result.anchors);
+        return result;
+    }
+
+    Appearance appearance(const cv::Mat& gray) const {
+        auto reference = detectAppearance(gray, regionMask(gray.size(), maskedArea()));
+        if (!reference.anchors.empty()) {
+            std::vector<cv::Point2f> anchors;
+            cv::perspectiveTransform(reference.anchors, anchors, transform.inv());
+            reference.anchors = std::move(anchors);
+        }
         return reference;
     }
 
-    std::vector<Match> matchAppearance(const Appearance& reference, const std::vector<cv::KeyPoint>& keys,
-                                       const cv::Mat& descriptors) const {
-        if (reference.descriptors.empty() || descriptors.rows < 2) return {};
+    std::vector<Match> matchAppearance(const Appearance& reference, const Appearance& candidate) const {
+        if (reference.descriptors.empty() || candidate.descriptors.rows < 2) return {};
         std::vector<std::vector<cv::DMatch>> candidates;
-        cv::BFMatcher matcher(cv::NORM_HAMMING);
-        matcher.knnMatch(reference.descriptors, descriptors, candidates, 2);
+        cv::BFMatcher matcher(neuralAppearance() ? cv::NORM_L2 : cv::NORM_HAMMING);
+        matcher.knnMatch(reference.descriptors, candidate.descriptors, candidates, 2);
         std::vector<cv::DMatch> reverse;
-        if (settings.spatial || lost) matcher.match(descriptors, reference.descriptors, reverse);
+        if (settings.spatial || lost) matcher.match(candidate.descriptors, reference.descriptors, reverse);
 
+        const auto ratio = neuralAppearance() ? 0.88f : 0.72f;
         std::vector<Match> matches;
         std::set<int> used;
         for (const auto& pair : candidates) {
-            if (pair.size() != 2 || pair[0].distance >= 0.72f * pair[1].distance) continue;
+            if (pair.size() != 2 || pair[0].distance >= ratio * pair[1].distance) continue;
             const auto& first = pair[0];
             if (!reverse.empty() && reverse[first.trainIdx].trainIdx != first.queryIdx) continue;
             if (used.insert(first.trainIdx).second) {
-                matches.push_back({reference.anchors[first.queryIdx], keys[first.trainIdx].pt});
+                matches.push_back({reference.anchors[first.queryIdx], candidate.anchors[first.trainIdx]});
             }
         }
         return matches;
     }
 
     bool recover(const cv::Mat& gray, MSOpenCVObservation& output) {
-        std::vector<cv::KeyPoint> keys;
-        cv::Mat descriptors;
-        orb->detectAndCompute(gray, cv::noArray(), keys, descriptors);
-        if (settings.spatial && solve(matchAppearance(recentAppearance, keys, descriptors), gray.size(), true, output)) {
+        const auto candidate = detectAppearance(gray);
+        if (settings.spatial && solve(matchAppearance(recentAppearance, candidate), gray.size(), true, output)) {
             return true;
         }
-        return solve(matchAppearance(initialAppearance, keys, descriptors), gray.size(), true, output);
+        return solve(matchAppearance(initialAppearance, candidate), gray.size(), true, output);
     }
 
     bool refineSpatialBounds(const cv::Mat& color, MSOpenCVObservation& output) {
@@ -296,7 +344,7 @@ struct MSOpenCVTracker {
     void advanceSpatialReference(const cv::Mat& gray, const MSOpenCVObservation& observation) {
         if (observation.reacquired || observation.confidence < 0.70 || observation.inliers < 12) {
             stableFrames = 0;
-        } else if (++stableFrames == 8) {
+        } else if (++stableFrames == (neuralAppearance() ? 12 : 8)) {
             auto reference = appearance(gray);
             if (reference.descriptors.rows >= 12) recentAppearance = std::move(reference);
             stableFrames = 0;
@@ -409,6 +457,18 @@ MSOpenCVTracker* ms_cv_tracker_create(int32_t mode, double x, double y, double w
     } catch (...) {
         return nullptr;
     }
+}
+
+int32_t ms_cv_tracker_set_xfeat_model(MSOpenCVTracker* tracker, const char* path) {
+#if defined(MS_AI_ONNX)
+    if (!tracker || !path || !tracker->settings.spatial || !tracker->previous.empty()) return 0;
+    tracker->xfeat.reset(ms_xfeat_open(path));
+    return tracker->xfeat ? 1 : 0;
+#else
+    (void)tracker;
+    (void)path;
+    return 0;
+#endif
 }
 
 int32_t ms_cv_tracker_set_mask(MSOpenCVTracker* tracker, const MSOpenCVPoint* points, size_t count) {

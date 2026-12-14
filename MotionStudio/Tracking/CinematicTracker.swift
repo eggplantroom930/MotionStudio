@@ -1,7 +1,7 @@
 import AVFoundation
 
 enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
-    case highest, openCV, openCVSpatial, coTracker3, tapir
+    case highest, openCV, openCVSpatial, openCVXFeat, coTracker3, tapir
     var id: Self { self }
 
     var title: String {
@@ -9,6 +9,7 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         case .highest: "최고 품질 · 자동"
         case .openCV: "OpenCV 고정밀"
         case .openCVSpatial: "OpenCV 입체 물체 · 자세 변화"
+        case .openCVXFeat: "입체 물체 · XFeat 복귀 모델"
         case .coTracker3: "CoTracker3"
         case .tapir: "TAPIR (BootsTAPIR v2)"
         }
@@ -25,7 +26,8 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
     static var available: [Self] {
         let classical: [Self] = [.highest, .openCV, .openCVSpatial]
         #if MOTIONSTUDIO_AI
-        return classical + [Self.coTracker3, .tapir].filter { $0.modelURL != nil }
+        let recovery: [Self] = TrackingMode.xfeatURL != nil ? [.openCVXFeat] : []
+        return classical + recovery + [Self.coTracker3, .tapir].filter { $0.modelURL != nil }
         #else
         return classical
         #endif
@@ -46,13 +48,18 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         if requested.modelName != nil { throw TrackingBackendError.unavailable }
         #endif
         func classical(_ candidate: Self) async throws -> TrackingResult {
-            let mode: TrackingMode = candidate == .openCVSpatial ? .opticalFlowSpatial : .opticalFlowAccurate
+            let mode: TrackingMode
+            switch candidate {
+            case .openCVSpatial: mode = .opticalFlowSpatial
+            case .openCVXFeat: mode = .opticalFlowXFeat
+            default: mode = .opticalFlowAccurate
+            }
             return try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection.bounds,
                                                   displayOutline: selection.trackingOutline, mode: mode, through: end,
                                                   autoRecover: autoRecover) { progress(candidate, $0) }
         }
 
-        var engine: Self = requested == .openCVSpatial ? .openCVSpatial : .openCV
+        var engine: Self = requested == .openCVSpatial || requested == .openCVXFeat ? requested : .openCV
         var best = try await classical(engine)
         guard requested == .highest, best.termination == .targetLost || isUnstable(best) else { return (best, engine) }
 
@@ -61,6 +68,12 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
             if improves(candidate, on: best) { best = candidate; engine = .openCVSpatial }
         }
         #if MOTIONSTUDIO_AI
+        if autoRecover, TrackingMode.xfeatURL != nil, best.termination == .targetLost {
+            do {
+                let candidate = try await classical(.openCVXFeat)
+                if improves(candidate, on: best) { best = candidate; engine = .openCVXFeat }
+            } catch { try Task.checkCancellation() }
+        }
         if best.termination == .targetLost || isUnstable(best) {
             for candidate in [Self.coTracker3, .tapir] where candidate.modelURL != nil {
                 try Task.checkCancellation()

@@ -186,3 +186,62 @@ MSPrivacyDetector *ms_privacy_open(const char *, int32_t, int32_t) { return null
 void ms_privacy_close(MSPrivacyDetector *) {}
 int32_t ms_privacy_run(MSPrivacyDetector *, float *, float, MSPrivacyDetection *, size_t) { return -1; }
 #endif
+
+#if defined(MS_AI_ONNX)
+struct MSXFeat {
+    explicit MSXFeat(const char *path) : session(environment(), path, options()) {}
+    Ort::Session session;
+};
+
+MSXFeat *ms_xfeat_open(const char *path) {
+    if (!path) return nullptr;
+    try {
+        auto model = std::make_unique<MSXFeat>(path);
+        if (model->session.GetInputCount() != 1 || model->session.GetOutputCount() != 3) return nullptr;
+        auto type = model->session.GetInputTypeInfo(0);
+        if (type.GetTensorTypeAndShapeInfo().GetShape() != std::vector<int64_t>{1, 1, 384, 384}) return nullptr;
+        return model.release();
+    } catch (...) { return nullptr; }
+}
+
+void ms_xfeat_close(MSXFeat *session) { delete session; }
+
+int32_t ms_xfeat_run(MSXFeat *model, float *image, MSXFeatPoint *features, size_t capacity) {
+    if (!model || !image || !features || capacity == 0) return -1;
+    try {
+        const auto cpu = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+        constexpr std::array<int64_t, 4> shape{1, 1, 384, 384};
+        const char *inputName = "image";
+        constexpr std::array<const char *, 3> outputNames{"keypoints", "scores", "descriptors"};
+        auto input = Ort::Value::CreateTensor<float>(cpu, image, 384 * 384, shape.data(), shape.size());
+        const auto outputs = model->session.Run(Ort::RunOptions{nullptr}, &inputName, &input, 1,
+                                                 outputNames.data(), outputNames.size());
+        constexpr size_t count = 1024;
+        const std::array<std::vector<int64_t>, 3> shapes{{{1, count, 2}, {1, count}, {1, count, 64}}};
+        for (size_t index = 0; index < outputs.size(); ++index) {
+            const auto info = outputs[index].GetTensorTypeAndShapeInfo();
+            if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || info.GetShape() != shapes[index]) return -1;
+        }
+        const auto *xy = outputs[0].GetTensorData<float>();
+        const auto *scores = outputs[1].GetTensorData<float>();
+        const auto *descriptors = outputs[2].GetTensorData<float>();
+        size_t used = 0;
+        for (size_t index = 0; index < count && used < capacity; ++index) {
+            const auto score = scores[index], x = xy[2 * index], y = xy[2 * index + 1];
+            if (!(std::isfinite(score) && score > 0 && x >= 0 && y >= 0 && x < 384 && y < 384)) continue;
+            const auto *descriptor = descriptors + index * 64;
+            if (!std::all_of(descriptor, descriptor + 64, [](float value) { return std::isfinite(value); })) continue;
+            auto &feature = features[used++];
+            feature.x = x;
+            feature.y = y;
+            feature.score = score;
+            std::copy_n(descriptor, 64, feature.descriptor);
+        }
+        return static_cast<int32_t>(used);
+    } catch (...) { return -1; }
+}
+#else
+MSXFeat *ms_xfeat_open(const char *) { return nullptr; }
+void ms_xfeat_close(MSXFeat *) {}
+int32_t ms_xfeat_run(MSXFeat *, float *, MSXFeatPoint *, size_t) { return -1; }
+#endif

@@ -17,11 +17,12 @@
 | 항목 | 상태 |
 | --- | --- |
 | OpenCV 입체 물체 | 일반 및 시네마틱에서 선택 가능합니다. Linux 네이티브 검증을 수행했습니다. |
+| XFeat 복귀 모델 | VerLab 공식 체크포인트를 희소 특징점 ONNX로 변환했습니다. 가중치가 포함된 빌드의 일반 추적 및 시네마틱에서 선택할 수 있습니다. Linux에서 공식 모델 그래프, ONNX 및 앱의 C++ 복귀 경로를 검증했습니다. |
 | YOLOv9 번호판 감지 6종 | 현재 C++ 추론 어댑터와 ONNX Runtime 기준 결과를 Linux에서 다시 대조했습니다. |
 | YuNet, CoTracker3, BootsTAPIR v2 | 기존 실행 경로를 유지합니다. GitHub Actions는 포인트 가중치 포함 옵션과 관계없이 감지용 ONNX Runtime을 연결합니다. 포인트 가중치가 없는 설치본에서는 모델 관리에 표시합니다. |
 | SAM 2.1 영상, 표준 TAPIR 및 온라인 TAPIR 계열 | 공식 가중치 다운로드 요청이 개발 환경에서 HTTP 403을 반환했습니다. 이번 변경에서 변환이나 새 모델 패키징을 확인하지 못했습니다. |
 
-Linux에서 6프레임 가림과 비슷하게 보이는 다른 물체를 포함한 합성 입체 영상을 검증했습니다. 입체 모드는 피사체가 보이는 40프레임을 추적했고 다시 보이는 첫 프레임에 복귀했습니다. 기존 고정밀 모드는 가림 앞의 20프레임을 추적했습니다. 입체 모드의 중심 RMS는 480×320 기준 4.47픽셀이었습니다. 저장소의 별도 인코딩 가림 영상에서도 미추적 프레임 13~15를 건너뛰고 16프레임에 복귀했습니다. 이 수치는 실촬영 영상, iPad 속도 또는 검출률을 나타내지 않습니다.
+Linux에서 6프레임 가림과 비슷하게 보이는 다른 물체를 포함한 합성 입체 영상을 검증했습니다. 입체 모드는 피사체가 보이는 40프레임을 추적했고 다시 보이는 첫 프레임에 복귀했습니다. 기존 고정밀 모드는 가림 앞의 20프레임을 추적했습니다. 입체 모드의 중심 RMS는 480×320 기준 4.47픽셀이었습니다. 저장소의 별도 인코딩 가림 영상에서도 미추적 프레임 13~15를 건너뛰고 16프레임에 복귀했습니다. XFeat도 같은 합성 영상에서 40프레임을 추적했고 첫 복귀 프레임을 찾았습니다. 중심 RMS는 12.90픽셀로, 이 영상에서는 OpenCV 입체 모드의 위치 오차가 더 작았습니다. 이 수치는 실촬영 영상, iPad 속도 또는 검출률을 나타내지 않습니다.
 
 기존 Linux용 OpenCV 빌드가 있는 저장소 루트에서 다음과 같이 재현할 수 있습니다.
 
@@ -34,3 +35,14 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror \
   -lopencv_imgproc -lopencv_core -lz -lpthread -ldl -o /tmp/ms-turning-target-test
 /tmp/ms-turning-target-test
 ```
+
+
+### XFeat 모델 재현
+
+공식 저장소의 `e92685f57f8318b18725c5c8c0bd28c7fe188d9a` 리비전과 해당 `weights/xfeat.pt` 파일을 사용합니다. `scripts/ai/export-xfeat.py`는 가중치의 SHA-256을 확인하고 PyTorch와 ONNX에서 좌표, 신뢰도 및 기술자를 대조합니다. Linux 기준 유효한 특징점 1,024개가 모두 대응됐고 기술자 최대 차이는 약 0.00000123이었습니다. 변환한 ONNX는 약 3.9MB입니다.
+
+```bash
+python scripts/ai/export-xfeat.py --upstream /path/to/accelerated_features   --weights /path/to/accelerated_features/weights/xfeat.pt --out build/ai-models
+```
+
+`project-ai.yml`은 `build/ai-models/xfeat.onnx` 파일이 있으면 가중치를 설치본에 포함합니다. 가중치를 넣은 빌드에서는 추적 엔진의 **입체 물체 · XFeat 복귀 모델**을 선택합니다. 카메라 위치가 안정적으로 잡히는 동안에는 OpenCV로 추적하고, 물체를 놓치면 검증된 XFeat 특징점으로 같은 물체를 다시 찾습니다. [라이선스](../THIRD_PARTY_NOTICES.md)

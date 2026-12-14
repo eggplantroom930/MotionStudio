@@ -44,6 +44,8 @@ typedef struct {
 
 // The seed and returned boxes use normalized coordinates with a top-left origin.
 MSOpenCVTracker *ms_cv_tracker_create(int32_t mode, double x, double y, double width, double height);
+// Configure the optional XFeat appearance model on the spatial tracker before the first frame.
+int32_t ms_cv_tracker_set_xfeat_model(MSOpenCVTracker *tracker, const char *path);
 // Convex selection polygon in normalized top-left coordinates. Configure before the first frame.
 int32_t ms_cv_tracker_set_mask(MSOpenCVTracker *tracker, const MSOpenCVPoint *points, size_t count);
 // Copies the polygon from the most recent tracked frame, returning the number written.

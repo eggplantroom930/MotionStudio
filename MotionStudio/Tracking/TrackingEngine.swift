@@ -36,7 +36,7 @@ enum TrackingEngine {
         var lossStart: Int?
         var useSecondary = false
         let canRecover = autoRecover && (secondary != nil || selectedMode == .opticalFlowAccurate ||
-                                        selectedMode == .opticalFlowPlanar || selectedMode == .opticalFlowSpatial)
+                                        selectedMode == .opticalFlowPlanar || selectedMode == .opticalFlowSpatial || selectedMode == .opticalFlowXFeat)
         let total = endFrame - startFrame + 1
         var samples: [TrackSample] = []
 

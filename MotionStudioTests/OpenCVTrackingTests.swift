@@ -39,7 +39,7 @@ final class OpenCVTrackingTests: XCTestCase {
         XCTAssertEqual(clip.frames.timestamps.count, 26)
         var measurements: [Measurement] = []
 
-        for mode in TrackingMode.allCases {
+        for mode in TrackingMode.available {
             let start = DispatchTime.now()
             let result = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion, mode: mode) { _ in }
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
@@ -93,20 +93,23 @@ final class OpenCVTrackingTests: XCTestCase {
 
     func testAutoRecoveryPreservesLostFramesAndRejoinsTheSameTarget() async throws {
         let clip = try await openFixture("opencv-occlusion")
-        let paused = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion,
-                                                    mode: .opticalFlowSpatial, autoRecover: false) { _ in }
-        XCTAssertEqual(paused.samples.last?.frameIndex, 13)
-        XCTAssertEqual(paused.termination, .targetLost)
+        let modes = [TrackingMode.opticalFlowSpatial, .opticalFlowXFeat].filter { TrackingMode.available.contains($0) }
+        for mode in modes {
+            let paused = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion,
+                                                        mode: mode, autoRecover: false) { _ in }
+            XCTAssertEqual(paused.samples.last?.frameIndex, 13, mode.title)
+            XCTAssertEqual(paused.termination, .targetLost, mode.title)
 
-        let recovered = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion,
-                                                       mode: .opticalFlowSpatial, autoRecover: true) { _ in }
-        XCTAssertEqual(recovered.termination, .endOfClip)
-        XCTAssertEqual(recovered.recoveredCount, 1)
-        XCTAssertEqual(recovered.samples.map(\.presentationTime), clip.frames.timestamps.map(MediaTimestamp.init))
-        for index in 13...15 { XCTAssertNil(recovered.sample(at: index)?.bounds) }
-        let finale = try XCTUnwrap(recovered.sample(at: 25)?.bounds).rect
-        XCTAssertEqual(finale.midX, 122 + 25 * 1.35, accuracy: 7)
-        XCTAssertEqual(finale.midY, 88 + 25 * 0.73, accuracy: 7)
+            let recovered = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion,
+                                                           mode: mode, autoRecover: true) { _ in }
+            XCTAssertEqual(recovered.termination, .endOfClip, mode.title)
+            XCTAssertEqual(recovered.recoveredCount, 1, mode.title)
+            XCTAssertEqual(recovered.samples.map(\.presentationTime), clip.frames.timestamps.map(MediaTimestamp.init), mode.title)
+            for index in 13...15 { XCTAssertNil(recovered.sample(at: index)?.bounds, mode.title) }
+            let finale = try XCTUnwrap(recovered.sample(at: 25)?.bounds, mode.title).rect
+            XCTAssertEqual(finale.midX, 122 + 25 * 1.35, accuracy: 7, mode.title)
+            XCTAssertEqual(finale.midY, 88 + 25 * 0.73, accuracy: 7, mode.title)
+        }
     }
 
     func testCameraStabilizationReducesShakeWithoutStoppingThePan() async throws {

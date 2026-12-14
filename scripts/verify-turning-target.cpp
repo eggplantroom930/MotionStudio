@@ -60,7 +60,7 @@ cv::Rect footprint(int frame) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     const auto faceA = texture(22);
     const auto faceB = texture(71);
     const auto distractor = texture(121);
@@ -74,6 +74,7 @@ int main() {
     auto spatial = create(3);
     auto classical = create(1);
     assert(spatial && classical);
+    if (argc > 1) assert(ms_cv_tracker_set_xfeat_model(spatial.get(), argv[1]) == 1);
 
     int spatialBefore = 0, spatialAfter = 0, classicalBefore = 0, classicalAfter = 0;
     int resumedAt = -1;
@@ -113,8 +114,8 @@ int main() {
 
     const int measured = spatialBefore + spatialAfter - 1;
     const double rms = measured > 0 ? std::sqrt(sumError / measured) : 999;
-    std::printf("Accepted frames before/after: spatial %d/%d, baseline %d/%d; reacquired frame %d; center RMS %.2f px\n",
-                spatialBefore, spatialAfter, classicalBefore, classicalAfter, resumedAt, rms);
+    std::printf("Accepted frames before/after: %s %d/%d, baseline %d/%d; reacquired frame %d; center RMS %.2f px\n",
+                argc > 1 ? "XFeat" : "spatial", spatialBefore, spatialAfter, classicalBefore, classicalAfter, resumedAt, rms);
     assert(spatialBefore >= 17 && spatialAfter >= 15);
     assert(resumedAt >= visibleAgain && resumedAt <= visibleAgain + 2);
     assert(rms < 22);

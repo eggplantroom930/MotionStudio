@@ -16,11 +16,18 @@ final class OpenCVFrameTracker: FrameTracking {
         case .opticalFlowFast: nativeMode = 0
         case .opticalFlowAccurate: nativeMode = 1
         case .opticalFlowPlanar: nativeMode = 2
-        case .opticalFlowSpatial: nativeMode = 3
+        case .opticalFlowSpatial, .opticalFlowXFeat: nativeMode = 3
         case .vision: throw TrackingBackendError.unavailable
         }
         guard let tracker = ms_cv_tracker_create(nativeMode, region.minX, 1 - region.maxY, region.width, region.height) else {
             throw TrackingBackendError.processingFailed
+        }
+        if mode == .opticalFlowXFeat {
+            guard let url = TrackingMode.xfeatURL,
+                  url.withUnsafeFileSystemRepresentation({ ms_cv_tracker_set_xfeat_model(tracker, $0) }) == 1 else {
+                ms_cv_tracker_destroy(tracker)
+                throw TrackingBackendError.unavailable
+            }
         }
         if let encodedOutline {
             let polygon = encodedOutline.map { MSOpenCVPoint(x: $0.x, y: $0.y) }
