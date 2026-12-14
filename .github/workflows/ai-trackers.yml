@@ -11,6 +11,10 @@ on:
         description: Run the SAM 2.1 video reference separately from model conversion
         type: boolean
         default: true
+      verify_online_tapir:
+        description: Run the standard Online TAPIR JAX reference
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       additional_models:
@@ -160,5 +164,36 @@ jobs:
         with:
           name: sam2-video-reference
           path: build/sam2-video-reference.json
+          if-no-files-found: error
+          retention-days: 7
+
+  online-tapir-reference:
+    if: ${{ inputs.verify_online_tapir }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the official causal JAX checkpoint
+        env:
+          JAX_PLATFORMS: cpu
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/google-deepmind/tapnet.git "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
+          curl -fLsS --retry 3 https://storage.googleapis.com/dm-tapnet/causal_tapir_checkpoint.npy \
+            -o "$RUNNER_TEMP/causal_tapir_checkpoint.npy"
+          sha256sum "$RUNNER_TEMP/causal_tapir_checkpoint.npy"
+          python -m pip install 'jax[cpu]==0.4.38' 'dm-haiku==0.0.13' 'numpy==1.26.4' \
+            'chex==0.1.87' 'optax==0.2.4' 'einshape==1.0' 'dm-tree==0.1.9'
+          mkdir -p build
+          python scripts/ai/verify-online-tapir.py --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/causal_tapir_checkpoint.npy" | tee build/online-tapir-reference.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: online-tapir-reference
+          path: build/online-tapir-reference.json
           if-no-files-found: error
           retention-days: 7
