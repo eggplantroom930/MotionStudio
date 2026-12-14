@@ -13,7 +13,7 @@ on:
         options: [macos-26, macos-15]
         default: macos-26
       with_ai:
-        description: Also package XFeat, CoTracker3 and BootsTAPIR (CoTracker3 is noncommercial)
+        description: Also package the CoTracker3 and BootsTAPIR weights for noncommercial use
         type: boolean
         default: true
       direct_ipa:
@@ -130,7 +130,8 @@ jobs:
           test "$(lipo -archs "$app/MotionStudio")" = arm64
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
-          for model in cotracker3 tapir xfeat; do
+          printf '%s  %s\n' 8c49adf3e771ccc900af7e1355405c3c885022108c5a877dbfb1b230f931c151 "$app/xfeat.onnx" | shasum -a 256 -c -
+          for model in cotracker3 tapir; do
             if test -f "build/ai-models/$model.onnx"; then
               test -s "$app/$model.onnx"
             fi

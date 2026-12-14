@@ -25,18 +25,13 @@ jobs:
             commit: ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
             checkpoint: https://storage.googleapis.com/dm-tapnet/bootstap/bootstapir_checkpoint_v2.pt
             hash: 8493c7a69e02c85b9382fbb3c7b8b539b36bc08ede744b9e99feb739a0129f4b
-          - engine: xfeat
-            upstream: https://github.com/verlab/accelerated_features.git
-            commit: e92685f57f8318b18725c5c8c0bd28c7fe188d9a
-            checkpoint: https://raw.githubusercontent.com/verlab/accelerated_features/e92685f57f8318b18725c5c8c0bd28c7fe188d9a/weights/xfeat.pt
-            hash: 0f5187fd7bedd26c7fe6acc9685444493a165a35ecc087b33c2db3627f3ea10b
     steps:
       - uses: actions/checkout@v5
       - uses: actions/cache@v4
         id: tracker-cache
         with:
           path: build/ai-models
-          key: ai-model-${{ matrix.engine }}-${{ matrix.commit }}-${{ matrix.hash }}-${{ hashFiles(matrix.engine == 'xfeat' && 'scripts/ai/export-xfeat.py' || 'scripts/ai/export-trackers.py', 'scripts/ai/requirements.txt') }}
+          key: ai-model-${{ matrix.engine }}-${{ matrix.commit }}-${{ matrix.hash }}-${{ hashFiles('scripts/ai/export-trackers.py', 'scripts/ai/requirements.txt') }}
       - uses: actions/setup-python@v5
         if: steps.tracker-cache.outputs.cache-hit != 'true'
         with:
@@ -59,13 +54,8 @@ jobs:
           if [[ -n "$CHECKPOINT_HASH" ]]; then
             echo "$CHECKPOINT_HASH  $RUNNER_TEMP/checkpoint" | sha256sum -c -
           fi
-          if [[ "$ENGINE" == xfeat ]]; then
-            python scripts/ai/export-xfeat.py --upstream "$RUNNER_TEMP/upstream" \
-              --weights "$RUNNER_TEMP/checkpoint" --out build/ai-models
-          else
-            python scripts/ai/export-trackers.py "$ENGINE" --upstream "$RUNNER_TEMP/upstream" \
-              --weights "$RUNNER_TEMP/checkpoint" --out build/ai-models
-          fi
+          python scripts/ai/export-trackers.py "$ENGINE" --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/checkpoint" --out build/ai-models
       - name: Publish validation results in the run summary
         run: cat build/ai-models/${{ matrix.engine }}.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

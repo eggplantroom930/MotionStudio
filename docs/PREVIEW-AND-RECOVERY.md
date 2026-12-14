@@ -17,7 +17,7 @@
 | 항목 | 상태 |
 | --- | --- |
 | OpenCV 입체 물체 | 일반 및 시네마틱에서 선택 가능합니다. Linux 네이티브 검증을 수행했습니다. |
-| XFeat 복귀 모델 | VerLab 공식 체크포인트를 희소 특징점 ONNX로 변환했습니다. 가중치가 포함된 빌드의 일반 추적 및 시네마틱에서 선택할 수 있습니다. Linux에서 공식 모델 그래프, ONNX 및 앱의 C++ 복귀 경로를 검증했습니다. |
+| XFeat 복귀 모델 | VerLab 공식 체크포인트를 희소 특징점 ONNX로 변환했습니다. ONNX 빌드의 일반 추적 및 시네마틱에서 선택할 수 있습니다. Linux에서 공식 모델 그래프, ONNX 및 앱의 C++ 복귀 경로를 검증했습니다. |
 | YOLOv9 번호판 감지 6종 | 현재 C++ 추론 어댑터와 ONNX Runtime 기준 결과를 Linux에서 다시 대조했습니다. |
 | YuNet, CoTracker3, BootsTAPIR v2 | 기존 실행 경로를 유지합니다. GitHub Actions는 포인트 가중치 포함 옵션과 관계없이 감지용 ONNX Runtime을 연결합니다. 포인트 가중치가 없는 설치본에서는 모델 관리에 표시합니다. |
 | SAM 2.1 영상, 표준 TAPIR 및 온라인 TAPIR 계열 | 공식 가중치 다운로드 요청이 개발 환경에서 HTTP 403을 반환했습니다. 이번 변경에서 변환이나 새 모델 패키징을 확인하지 못했습니다. |
@@ -45,4 +45,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror \
 python scripts/ai/export-xfeat.py --upstream /path/to/accelerated_features   --weights /path/to/accelerated_features/weights/xfeat.pt --out build/ai-models
 ```
 
-`project-ai.yml`은 `build/ai-models/xfeat.onnx` 파일이 있으면 가중치를 설치본에 포함합니다. 가중치를 넣은 빌드에서는 추적 엔진의 **입체 물체 · XFeat 복귀 모델**을 선택합니다. 카메라 위치가 안정적으로 잡히는 동안에는 OpenCV로 추적하고, 물체를 놓치면 검증된 XFeat 특징점으로 같은 물체를 다시 찾습니다. [라이선스](../THIRD_PARTY_NOTICES.md)
+`project-ai.yml`은 이미 검증한 `ThirdParty/XFeat/xfeat.onnx`를 설치본에 포함합니다. ARM64 빌드는 앱에 포함한 파일의 SHA-256을 검사합니다. ONNX 빌드에서는 추적 엔진의 **입체 물체 · XFeat 복귀 모델**을 선택합니다. 카메라 위치가 안정적으로 잡히는 동안에는 OpenCV로 추적하고, 물체를 놓치면 검증된 XFeat 특징점으로 같은 물체를 다시 찾습니다. [라이선스](../THIRD_PARTY_NOTICES.md)
+
+
+iPadOS 컴파일과 시뮬레이터 실행은 GitHub Actions의 macOS Runner가 필요합니다. [최초 실행](https://github.com/eggplantroom930/MotionStudio/actions/runs/49277451328)과 [XFeat 통합 후 실행](https://github.com/eggplantroom930/MotionStudio/actions/runs/49303505997)의 Linux 작업은 계정 결제 또는 지출 한도 문제로 시작되지 않았습니다. Swift 구문, 구성 파일과 네이티브 추론을 이 작업 환경에서 확인했습니다. 물리 기기의 제스처 확인은 별도입니다.

@@ -14,9 +14,8 @@ targets:
       - path: build/ai-models/tapir.onnx
         buildPhase: resources
         optional: true
-      - path: build/ai-models/xfeat.onnx
+      - path: ThirdParty/XFeat/xfeat.onnx
         buildPhase: resources
-        optional: true
       - path: ThirdParty/XFeat-LICENSE.txt
         buildPhase: resources
       - path: build/ai-runtime/LICENSE
