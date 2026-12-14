@@ -43,6 +43,13 @@ Linux x86-64에서 공식 YOLOv9 파일 여섯 개를 원본 SHA-256과 대조�
 | 저장된 마스크와 카메라 이동 | 마스크 좌표 및 구형 프로젝트의 직렬화 검사, 다각형 렌더링과 카메라 이동의 단위 테스트를 추가했습니다. |
 | 6000×4000, 원본 HDR 및 오디오 싱크 | 분석·렌더 경로를 분리했습니다. M1의 6K 전체 처리와 발열은 실기기 검증이 필요합니다. 영상에서 픽셀이 변경되면 현재의 호환 내보내기 정책을 적용합니다. 편집 HDR 및 10비트 보존은 이번 앱에서 제공하지 않습니다. |
 
+### 설치본 및 테스트 결과
+
+- GitHub macOS 15에서 ARM64 iPadOS 17 이상용 무서명 MotionStudio 2.9.0 빌드 17을 생성했습니다. IPA 패키징 단계에서 ZIP 무결성과 iPad 기기용 ARM64 바이너리, 기존 번들 ID 및 코드 서명 파일 조건을 확인했습니다. [설치 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49268158837/artifacts/16742155757)
+- macOS XCTest 61개 중 60개가 통과했습니다. 새 가림 테스트 6개는 정방향·역방향 추적 데이터, 수동 키프레임 보존, 옛 프로젝트 디코딩, 자유사각형 합성, 원본 좌표에서 카메라 이동, 타일 병합과 검토 범위를 확인했습니다. 기존 접근 속도 보정 테스트 1건은 AVFoundation `-11821`, 시스템 오류 `-12137`로 실패했습니다. 같은 합성 클립은 Linux FFmpeg에서 끝까지 디코딩했고, macOS 테스트의 다른 접근 속도 내보내기와 오디오 검사도 통과했습니다. [macOS 로그](https://github.com/eggplantroom930/MotionStudio/actions/runs/49268158837/job/151579345052)
+- GitHub의 Linux 검사에서 공식 YOLOv9 6종과 YuNet의 SHA-256, 입력 규격 및 C++ 출력 일치를 확인했습니다. YuNet에는 번호판 합성 입력을 사용했으므로 얼굴 검출률을 평가하지 않았습니다. [모델 검증 보고서](https://github.com/eggplantroom930/MotionStudio/actions/runs/49268158837/artifacts/16741497808)
+- 시뮬레이터 전용 재실행과 직접 다운로드 재패키징은 GitHub이 계정 결제 또는 지출 한도 문제를 표시해 작업을 시작하지 않았습니다. T 416의 Swift 전처리와 추론을 함께 실행하는 iPad 앱 테스트의 실행 결과는 남아 있습니다. [시뮬레이터 재실행](https://github.com/eggplantroom930/MotionStudio/actions/runs/49269966610)
+
 ## 업스트림 조사와 후속 작업
 
 - 한국 특화 후보 중 [sauce-git/korean-license-plate-detector](https://github.com/sauce-git/korean-license-plate-detector)는 Apache 2.0 코드와 별도 Hugging Face 제공 모델을 사용합니다. 개별 모델의 입출력, 가중치 배포 조건과 실제 도로 비교를 확보한 뒤 통합할 수 있습니다. [EasyKoreanLpDetector](https://github.com/gyupro/EasyKoreanLpDetector)는 검출 가중치를 포함하지만 저장소에 명시적인 라이선스가 없습니다. [PlateRecognition](https://github.com/pcb9382/PlateRecognition)은 다국적 후보이며 한국 평가 자료와 가중치 출처의 추가 확인이 필요합니다.
