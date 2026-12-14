@@ -42,10 +42,11 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror \
 공식 저장소의 `e92685f57f8318b18725c5c8c0bd28c7fe188d9a` 리비전과 해당 `weights/xfeat.pt` 파일을 사용합니다. `scripts/ai/export-xfeat.py`는 가중치의 SHA-256을 확인하고 PyTorch와 ONNX에서 좌표, 신뢰도 및 기술자를 대조합니다. Linux 기준 유효한 특징점 1,024개가 모두 대응됐고 기술자 최대 차이는 약 0.00000123이었습니다. 변환한 ONNX는 약 3.9MB입니다.
 
 ```bash
-python scripts/ai/export-xfeat.py --upstream /path/to/accelerated_features   --weights /path/to/accelerated_features/weights/xfeat.pt --out build/ai-models
+python scripts/ai/export-xfeat.py --upstream /path/to/accelerated_features \
+  --weights /path/to/accelerated_features/weights/xfeat.pt --out build/ai-models
 ```
 
 `project-ai.yml`은 이미 검증한 `ThirdParty/XFeat/xfeat.onnx`를 설치본에 포함합니다. ARM64 빌드는 앱에 포함한 파일의 SHA-256을 검사합니다. ONNX 빌드에서는 추적 엔진의 **입체 물체 · XFeat 복귀 모델**을 선택합니다. 카메라 위치가 안정적으로 잡히는 동안에는 OpenCV로 추적하고, 물체를 놓치면 검증된 XFeat 특징점으로 같은 물체를 다시 찾습니다. [라이선스](../THIRD_PARTY_NOTICES.md)
 
 
-iPadOS 컴파일과 시뮬레이터 실행은 GitHub Actions의 macOS Runner가 필요합니다. [최초 실행](https://github.com/eggplantroom930/MotionStudio/actions/runs/49277451328)과 [XFeat 통합 후 실행](https://github.com/eggplantroom930/MotionStudio/actions/runs/49303505997)의 Linux 작업은 계정 결제 또는 지출 한도 문제로 시작되지 않았습니다. Swift 구문, 구성 파일과 네이티브 추론을 이 작업 환경에서 확인했습니다. 물리 기기의 제스처 확인은 별도입니다.
+이 작업 환경에서 Swift 구문, 빌드 구성 파일 및 네이티브 추론을 확인했습니다. iPadOS 컴파일과 시뮬레이터 실행은 macOS Runner가 필요합니다. 현재 코드의 macOS 26 작업은 GitHub 계정 결제 또는 지출 한도 문제로 시작되지 않았습니다. macOS 15에서도 같은 코드를 요청했으며 설치본 생성 여부는 Actions에서 확인할 수 있습니다. iPad 실기기의 제스처, 실촬영 영상의 추적 정확도 및 성능은 미검증입니다. [macOS 26 빌드](https://github.com/eggplantroom930/MotionStudio/actions/runs/49304588591) · [macOS 15 빌드](https://github.com/eggplantroom930/MotionStudio/actions/runs/49303879914)
