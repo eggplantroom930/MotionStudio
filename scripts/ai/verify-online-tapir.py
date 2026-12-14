@@ -44,7 +44,7 @@ def main():
         weights.seek(0)
         checkpoint = np.load(weights, allow_pickle=True).item()
     model = tapir_model.ParameterizedTAPIR(checkpoint["params"], checkpoint["state"], tapir_kwargs={
-        "use_causal_conv": True, "bilinear_interp_with_depthwise_conv": False, "pyramid_level": 0,
+        "use_causal_conv": True, "bilinear_interp_with_depthwise_conv": False,
     })
 
     @jax.jit
