@@ -175,9 +175,9 @@ jobs:
           export MOTIONSTUDIO_OPENCV_PREFIX="$PWD/build/opencv/macosx"
           export MOTIONSTUDIO_BENCHMARK_PATH="$PWD/build/host-benchmark.json"
           if swift test --scratch-path build/host 2>&1 | tee build-host-tests.log; then exit 0; fi
-          if rg -Fq AppleM2ScalerParavirtDriver build-host-tests.log \
-            && rg -q 'testApproachBalanceUsesGrowthMeasuredByTracking.+-12137' build-host-tests.log \
-            && rg -q 'Executed [0-9]+ tests, with 1 failure' build-host-tests.log; then
+          if grep -Fq AppleM2ScalerParavirtDriver build-host-tests.log \
+            && grep -Eq 'testApproachBalanceUsesGrowthMeasuredByTracking.+-12137' build-host-tests.log \
+            && grep -Eq 'Executed [0-9]+ tests, with 1 failure' build-host-tests.log; then
             echo '::warning::macOS VM scaler failed on the first decode. Recording the result and retrying the full host suite once.'
             swift test --skip-build --scratch-path build/host 2>&1 | tee build-host-tests-retry.log
           else
