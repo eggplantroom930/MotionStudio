@@ -26,6 +26,12 @@ targets:
         weak: true
       - sdk: Accelerate.framework
   MotionStudioTests:
+    sources:
+      - path: MotionStudioTests/Fixtures/moving-plate-first.png
+        buildPhase: resources
+      - path: build/privacy-test-models/yolo-v9-t-416-license-plates-end2end.onnx
+        buildPhase: resources
+        optional: true
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) MOTIONSTUDIO_OPENCV MOTIONSTUDIO_AI'

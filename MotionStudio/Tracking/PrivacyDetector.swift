@@ -58,12 +58,12 @@ final class PrivacyDetector {
     private var tensor: [Float] = []
     #endif
 
-    init(model: PrivacyModel) throws {
+    init(model: PrivacyModel, modelFile: URL? = nil) throws {
         self.model = model
         guard model.supported else { throw PrivacyModelError.noPermission }
         if model.requiresONNX {
             #if MOTIONSTUDIO_AI
-            guard let file = PrivacyModelFiles.installedURL(for: model) else { throw PrivacyModelError.notInstalled }
+            guard let file = modelFile ?? PrivacyModelFiles.installedURL(for: model) else { throw PrivacyModelError.notInstalled }
             try PrivacyModelFiles.verify(file, model: model)
             let family: Int32 = model.backend == .yunet ? 1 : 0
             guard let engine = file.withUnsafeFileSystemRepresentation({

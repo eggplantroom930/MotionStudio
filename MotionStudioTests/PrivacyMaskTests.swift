@@ -93,7 +93,8 @@ final class PrivacyMaskTests: XCTestCase {
     }
 
     func testBidirectionalMaskReplayPreservesManualAnchorAndOtherFrames() async throws {
-        let clip = try await MediaImport.open(fixtureURL(named: "moving-plate"))
+        let url = try XCTUnwrap(fixtureBundle.url(forResource: "moving-plate", withExtension: "mp4"))
+        let clip = try await MediaImport.open(url)
         let silhouette = PrivacyShape(CGRect(x: 0.20, y: 0.31, width: 0.46, height: 0.34), form: .quad)
         let pastAnchor = PrivacySample(frame: 0, shape: silhouette, confidence: nil, state: .manual)
         let current = PrivacySample(frame: 4, shape: silhouette, confidence: nil, state: .manual)
@@ -105,6 +106,34 @@ final class PrivacyMaskTests: XCTestCase {
         XCTAssertEqual(result.sample(at: 0), pastAnchor)
         XCTAssertEqual(result.sample(at: 4), current)
         XCTAssertNil(result.sample(at: 8))
+    }
+
+    #if MOTIONSTUDIO_AI
+    func testOfficialPlateModelOnOrientedImageWithManualReviewGeometry() throws {
+        let selected = PrivacyModel.balancedPlate
+        let filename = try XCTUnwrap(selected.file)
+        guard let weights = fixtureBundle.url(forResource: filename, withExtension: nil) else {
+            throw XCTSkip("The iPad simulator workflow installs the pinned detector test resources.")
+        }
+        let url = try XCTUnwrap(fixtureBundle.url(forResource: "moving-plate-first", withExtension: "png"))
+        let image = try XCTUnwrap(CIImage(contentsOf: url))
+        let regions = try PrivacyDetector(model: selected, modelFile: weights).detect(in: image, settings: PrivacyAnalysis())
+        let box = CGRect(x: CGFloat(86) / 400, y: CGFloat(79) / 224,
+                         width: CGFloat(167) / 400, height: CGFloat(57) / 224)
+        let match = try XCTUnwrap(regions.first(where: { PrivacyDetection.overlap($0.bounds, box) >= 0.50 }))
+        let geometry = try VideoGeometry(encodedSize: image.extent.size,
+                                         preferredTransform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: image.extent.height, ty: 0))
+        XCTAssertEqual(geometry.displayRect(fromSourcePixels: geometry.sourcePixels(fromVisionRect: geometry.visionRect(fromDisplayRect: match.bounds))).midY,
+                       match.bounds.midY, accuracy: 0.000001)
+    }
+    #endif
+
+    private var fixtureBundle: Bundle {
+        #if SWIFT_PACKAGE
+        .module
+        #else
+        Bundle(for: Self.self)
+        #endif
     }
 
     private func value(_ image: CIImage, x: CGFloat, y: CGFloat) -> UInt8 {

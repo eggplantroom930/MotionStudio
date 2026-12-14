@@ -93,6 +93,17 @@ jobs:
         with:
           path: build/opencv/iphoneos
           key: ${{ steps.opencv-device-cache.outputs.cache-primary-key }}
+      - name: Fetch pinned iPad privacy detector fixture
+        if: ${{ inputs.ipad_simulator && needs.tracking-models.result == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/privacy-test-models
+          file=yolo-v9-t-416-license-plates-end2end.onnx
+          curl -fLsS --retry 3 "https://github.com/ankandrew/open-image-models/releases/download/assets/$file" \
+            -o "build/privacy-test-models/$file"
+          printf '%s  %s\n' 0469d81f176081671ca4caca1e05f94758eae2f9f659bb8a6c410216f2173fe4 \
+            "build/privacy-test-models/$file" | shasum -a 256 -c -
       - name: Generate Xcode project
         run: |
           xcodebuild -version
