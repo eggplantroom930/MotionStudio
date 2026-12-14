@@ -62,3 +62,5 @@ python scripts/ai/export-xfeat.py --upstream /path/to/accelerated_features \
 `verify_online_tapir`는 공식 Online TAPIR JAX 모델의 상태를 프레임 간 전달합니다. 10프레임 합성 영상에서 세 점을 모두 추적했고, 정답 위치와의 오차 중앙값은 1.07픽셀이었습니다. [JAX 모델 검증](https://github.com/eggplantroom930/MotionStudio/actions/runs/49309359817)
 
 저장소 공개 후 GitHub macOS와 Linux 작업이 실행됐습니다. 가중치가 없는 빌드에서 Xcode가 없는 ONNX 파일을 복사하려던 오류를 수정했고, ARM64 iPadOS용 경량판과 전체 모델판 IPA를 생성했습니다. 경량판에는 XFeat가 들어갑니다. 전체 모델판은 시네마틱에서 CoTracker3, BootsTAPIR v2, 표준 TAPIR, Online BootsTAPIR를 선택할 수 있습니다. 실제 iPad 설치와 제스처는 시뮬레이터 및 호스트 테스트와 별개입니다. [경량 IPA](https://github.com/eggplantroom930/MotionStudio/actions/runs/49308578646/artifacts/16762304823) · [전체 모델판 IPA](https://github.com/eggplantroom930/MotionStudio/actions/runs/49308587339/artifacts/16763423548)
+
+macOS 테스트 64개와 iPad 시뮬레이터 테스트 66개가 모두 통과했습니다. 시뮬레이터에서 전체 모델판의 포인트 모델 4종으로 AVFoundation 프레임 추적을 실행했습니다. [macOS와 시뮬레이터 테스트 로그](https://github.com/eggplantroom930/MotionStudio/actions/runs/49308587339/job/151720927076)
