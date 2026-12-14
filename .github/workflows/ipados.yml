@@ -20,6 +20,14 @@ on:
         description: Upload additional temporary IPA parts for direct file delivery
         type: boolean
         default: false
+      source_ipa_run:
+        description: Prepare a direct download from this successful build run instead of building again
+        type: string
+        default: ''
+      source_ipa_sha256:
+        description: SHA-256 of the IPA recorded in that build's log
+        type: string
+        default: ''
       ipad_simulator:
         description: Also run tests on an iPad simulator
         type: boolean
@@ -33,17 +41,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ inputs.direct_ipa && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}
+  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ (inputs.direct_ipa || inputs.source_ipa_run) && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}
   cancel-in-progress: true
 
 jobs:
   tracking-models:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.with_ai }}
+    if: ${{ !inputs.source_ipa_run && (github.event_name != 'workflow_dispatch' || inputs.with_ai) }}
     uses: ./.github/workflows/ai-trackers.yml
 
   build:
     needs: tracking-models
-    if: ${{ always() && !cancelled() && (needs.tracking-models.result == 'success' || needs.tracking-models.result == 'skipped') }}
+    if: ${{ always() && !cancelled() && !inputs.source_ipa_run && (needs.tracking-models.result == 'success' || needs.tracking-models.result == 'skipped') }}
     runs-on: ${{ inputs.runner_image || 'macos-26' }}
     timeout-minutes: 45
     env:
@@ -117,109 +125,10 @@ jobs:
           path: build/MotionStudio.ipa
           if-no-files-found: error
           retention-days: 14
-      - name: Prepare optional direct IPA parts
+      - uses: ./.github/actions/ipa-parts
         if: ${{ inputs.direct_ipa }}
-        run: |
-          mkdir -p build/ipa-parts
-          split -a 2 -b 30m build/MotionStudio.ipa build/ipa-parts/part-
-          test ! -e build/ipa-parts/part-am
-          shasum -a 256 build/MotionStudio.ipa
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-aa') != '' }}
         with:
-          name: MotionStudio-IPA-aa
-          path: build/ipa-parts/part-aa
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-ab') != '' }}
-        with:
-          name: MotionStudio-IPA-ab
-          path: build/ipa-parts/part-ab
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-ac') != '' }}
-        with:
-          name: MotionStudio-IPA-ac
-          path: build/ipa-parts/part-ac
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-ad') != '' }}
-        with:
-          name: MotionStudio-IPA-ad
-          path: build/ipa-parts/part-ad
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-ae') != '' }}
-        with:
-          name: MotionStudio-IPA-ae
-          path: build/ipa-parts/part-ae
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-af') != '' }}
-        with:
-          name: MotionStudio-IPA-af
-          path: build/ipa-parts/part-af
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-ag') != '' }}
-        with:
-          name: MotionStudio-IPA-ag
-          path: build/ipa-parts/part-ag
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-ah') != '' }}
-        with:
-          name: MotionStudio-IPA-ah
-          path: build/ipa-parts/part-ah
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-ai') != '' }}
-        with:
-          name: MotionStudio-IPA-ai
-          path: build/ipa-parts/part-ai
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-aj') != '' }}
-        with:
-          name: MotionStudio-IPA-aj
-          path: build/ipa-parts/part-aj
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-ak') != '' }}
-        with:
-          name: MotionStudio-IPA-ak
-          path: build/ipa-parts/part-ak
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.direct_ipa && hashFiles('build/ipa-parts/part-al') != '' }}
-        with:
-          name: MotionStudio-IPA-al
-          path: build/ipa-parts/part-al
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
+          ipa: build/MotionStudio.ipa
       - uses: actions/cache/restore@v4
         id: opencv-host-cache
         with:
@@ -310,3 +219,37 @@ jobs:
             build/MotionStudioTests.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+  recover-direct-ipa:
+    if: ${{ inputs.source_ipa_run != '' }}
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the source build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_ipa_run }}
+          EXPECTED_HASH: ${{ inputs.source_ipa_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_HASH" =~ ^[a-f0-9]{64}$ ]]
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.path + ":" + .conclusion')
+          test "$result" = '.github/workflows/ipados.yml:success'
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotionStudio-Install
+          path: build/ipa-source
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_ipa_run }}
+      - name: Verify the original IPA bytes
+        env:
+          EXPECTED_HASH: ${{ inputs.source_ipa_sha256 }}
+        run: printf '%s  %s\n' "$EXPECTED_HASH" build/ipa-source/MotionStudio.ipa | sha256sum -c -
+      - uses: ./.github/actions/ipa-parts
+        with:
+          ipa: build/ipa-source/MotionStudio.ipa
