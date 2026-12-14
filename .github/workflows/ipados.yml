@@ -127,10 +127,15 @@ jobs:
       - name: Generate Xcode project
         id: project
         run: |
-          xcodebuild -version
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen --version
-          xcodegen generate --spec project-ai.yml
+          set -euo pipefail
+          version=2.49.0
+          archive="$RUNNER_TEMP/xcodegen.zip"
+          curl -fLsS --retry 2 --max-time 30 "https://github.com/yonaskolb/XcodeGen/releases/download/$version/xcodegen.zip" -o "$archive"
+          printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          xcodegen="$RUNNER_TEMP/xcodegen/bin/xcodegen"
+          "$xcodegen" --version
+          "$xcodegen" generate --spec project-ai.yml
       - name: Build unsigned ARM64 app
         if: ${{ !inputs.tests_only }}
         env:
