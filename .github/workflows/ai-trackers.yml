@@ -11,6 +11,10 @@ on:
         description: Run the SAM 2.1 video reference separately from model conversion
         type: boolean
         default: true
+      verify_sam2_onnx:
+        description: Compare an experimental SAM 2.1 video ONNX export
+        type: boolean
+        default: false
       verify_online_tapir:
         description: Run the standard Online TAPIR JAX reference
         type: boolean
@@ -160,10 +164,27 @@ jobs:
           mkdir -p build
           python scripts/ai/verify-sam2-video.py --upstream "$RUNNER_TEMP/upstream" \
             --weights "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" | tee build/sam2-video-reference.json
+      - name: Validate the experimental ONNX video graphs on CPU
+        if: inputs.verify_sam2_onnx
+        env:
+          OMP_NUM_THREADS: '4'
+          MKL_NUM_THREADS: '4'
+        run: |
+          set -euo pipefail
+          exporter="$RUNNER_TEMP/sam2-onnx"
+          git clone --filter=blob:none https://github.com/dxlcnm/segment-anything-2-real-time-onnx.git "$exporter"
+          git -C "$exporter" checkout --detach ebe6e9eae13c70ecfd7d5bd401d4e9491447302d
+          cp "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" "$exporter/checkpoints/sam2.1_hiera_tiny.pt"
+          python -m pip install 'onnx==1.18.0' 'onnxruntime==1.22.0' 'onnxsim==0.4.36' 'opencv-python-headless==4.11.0.86'
+          (cd "$exporter" && python export_sam2_camera.py)
+          python scripts/ai/verify-sam2-video.py --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" --onnx-directory "$exporter/output_models" \
+            | tee build/sam2-video-onnx.json
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: sam2-video-reference
-          path: build/sam2-video-reference.json
+          path: build/sam2-video*.json
           if-no-files-found: error
           retention-days: 7
 
