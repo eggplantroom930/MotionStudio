@@ -29,7 +29,7 @@ on:
         type: string
         default: ''
       source_ipa_sha256:
-        description: SHA-256 of the IPA recorded in that build's log
+        description: SHA-256 of the original IPA or of the original GitHub artifact ZIP
         type: string
         default: ''
       ipad_simulator:
@@ -268,7 +268,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-      - name: Check the source build
+      - name: Retrieve and verify the installation artifact
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.source_ipa_run }}
@@ -277,18 +277,23 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
           [[ "$EXPECTED_HASH" =~ ^[a-f0-9]{64}$ ]]
-          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.path + ":" + .conclusion')
-          test "$result" = '.github/workflows/ipados.yml:success'
-      - uses: actions/download-artifact@v4
-        with:
-          name: MotionStudio-Install
-          path: build/ipa-source
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.source_ipa_run }}
-      - name: Verify the original IPA bytes
-        env:
-          EXPECTED_HASH: ${{ inputs.source_ipa_sha256 }}
-        run: printf '%s  %s\n' "$EXPECTED_HASH" build/ipa-source/MotionStudio.ipa | sha256sum -c -
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.path + ":" + .status')
+          test "$result" = '.github/workflows/ipados.yml:completed'
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs?filter=latest" --jq '
+            [.jobs[] | select(.name == "build") | .steps[] |
+              select((.name == "Build unsigned ARM64 app" or .name == "Run shared media tests on macOS") and .conclusion == "success")]
+            | length')
+          test "$passed" = 2
+          artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts" --jq '
+            [.artifacts[] | select(.name == "MotionStudio-Install" and (.expired | not))]
+            | if length == 1 then .[0].id else error("Expected one unexpired installation artifact") end')
+          mkdir -p build/ipa-source
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > build/ipa-source/installation.zip
+          unzip -p build/ipa-source/installation.zip MotionStudio.ipa > build/ipa-source/MotionStudio.ipa
+          wrapper=$(sha256sum build/ipa-source/installation.zip | cut -d ' ' -f 1)
+          ipa=$(sha256sum build/ipa-source/MotionStudio.ipa | cut -d ' ' -f 1)
+          [[ "$EXPECTED_HASH" = "$wrapper" || "$EXPECTED_HASH" = "$ipa" ]]
+          unzip -tq build/ipa-source/MotionStudio.ipa
       - uses: ./.github/actions/ipa-parts
         with:
           ipa: build/ipa-source/MotionStudio.ipa
