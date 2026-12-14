@@ -68,10 +68,11 @@ class CoTracker(nn.Module):
 
 
 class TAPIR(nn.Module):
-    def __init__(self, checkpoint):
+    def __init__(self, checkpoint, variant):
         super().__init__()
         from tapnet.torch.tapir_model import TAPIR as UpstreamTAPIR
-        self.model = UpstreamTAPIR(pyramid_level=1)
+        self.model = UpstreamTAPIR(pyramid_level=1, extra_convs=variant != "tapir-standard",
+                                  use_casual_conv=variant == "tapir-online-boots")
         if checkpoint:
             self.model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)
 
@@ -100,7 +101,7 @@ def fixture(occlusion=False):
     return video.astype(np.float32), queries, np.asarray(truth)
 
 
-def validate_session(path, model, weights):
+def validate_session(path, model, weights, causal):
     config = ort.SessionOptions()
     config.intra_op_num_threads = 2
     config.inter_op_num_threads = 1
@@ -132,12 +133,25 @@ def validate_session(path, model, weights):
             "onnx_max_confidence_delta": conf_delta,
             "cpu_seconds": elapsed,
         }
+    if causal:
+        video, queries, _ = fixture()
+        changed = video.copy()
+        first_changed_frame = FRAMES // 2
+        changed[:, first_changed_frame:] = 0
+        original = session.run(None, {"video": video, "queries": queries})
+        intervened = session.run(None, {"video": changed, "queries": queries})
+        deltas = [float(np.max(np.abs(a[:, :first_changed_frame] - b[:, :first_changed_frame])))
+                  for a, b in zip(original, intervened)]
+        if deltas[0] > 0.05 or deltas[1] > 0.001:
+            raise RuntimeError(f"Future frames affected causal tracking: {deltas}")
+        report["future_frame_test"] = {"frames_checked": first_changed_frame,
+                                       "coordinate_delta_pixels": deltas[0], "confidence_delta": deltas[1]}
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engine", choices=("cotracker3", "tapir"))
+    parser.add_argument("engine", choices=("cotracker3", "tapir", "tapir-standard", "tapir-online-boots"))
     parser.add_argument("--upstream", required=True, type=Path)
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--out", required=True, type=Path)
@@ -151,7 +165,7 @@ def main():
     torch.onnx.register_custom_op_symbolic("aten::grid_sampler", grid_sample, OPSET)
     torch.onnx.register_custom_op_symbolic("aten::squeeze", squeeze, OPSET)
     torch.onnx.register_custom_op_symbolic("aten::randperm", ordered_queries, OPSET)
-    model = (CoTracker if args.engine == "cotracker3" else TAPIR)(args.weights).eval()
+    model = (CoTracker(args.weights) if args.engine == "cotracker3" else TAPIR(args.weights, args.engine)).eval()
     video, queries, _ = fixture()
     args.out.mkdir(parents=True, exist_ok=True)
     name = args.engine if args.weights else f"{args.engine}-smoke"
@@ -160,7 +174,7 @@ def main():
         torch.onnx.export(model, (torch.from_numpy(video), torch.from_numpy(queries)), str(path), dynamo=False,
                           opset_version=OPSET, input_names=["video", "queries"], output_names=["tracks", "confidence"])
     onnx.checker.check_model(str(path))
-    report = validate_session(path, model, args.weights)
+    report = validate_session(path, model, args.weights, args.engine == "tapir-online-boots")
     report["checkpoint_sha256"] = hashlib.file_digest(args.weights.open("rb"), "sha256").hexdigest() if args.weights else None
     report["model_bytes"] = path.stat().st_size
     report["peak_process_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)

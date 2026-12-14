@@ -2,6 +2,11 @@ name: Validate tracking models
 
 on:
   workflow_dispatch:
+    inputs:
+      additional_models:
+        description: Validate the additional official TAPIR and SAM 2.1 checkpoints
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -9,6 +14,7 @@ permissions:
 
 jobs:
   models:
+    if: ${{ !inputs.additional_models }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -65,3 +71,72 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  additional-tapir:
+    if: ${{ inputs.additional_models }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: tapir-standard
+            checkpoint: https://storage.googleapis.com/dm-tapnet/tapir_checkpoint_panning.pt
+          - engine: tapir-online-boots
+            checkpoint: https://storage.googleapis.com/dm-tapnet/bootstap/causal_bootstapir_checkpoint.pt
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Convert and validate the official PyTorch checkpoint
+        env:
+          ENGINE: ${{ matrix.engine }}
+          CHECKPOINT: ${{ matrix.checkpoint }}
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/google-deepmind/tapnet.git "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
+          curl -fLsS --retry 3 "$CHECKPOINT" -o "$RUNNER_TEMP/checkpoint"
+          sha256sum "$RUNNER_TEMP/checkpoint"
+          python -m pip install torch==2.7.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r scripts/ai/requirements.txt
+          python scripts/ai/export-trackers.py "$ENGINE" --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/checkpoint" --out build/ai-models
+          cat "build/ai-models/$ENGINE.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracker-${{ matrix.engine }}
+          path: build/ai-models/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  sam2-video-reference:
+    if: ${{ inputs.additional_models }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify SAM 2.1 Tiny video propagation on CPU
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/facebookresearch/sam2.git "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach 2b90b9f5ceec907a1c18123530e92e794ad901a4
+          curl -fLsS --retry 3 https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt \
+            -o "$RUNNER_TEMP/sam2.1_hiera_tiny.pt"
+          sha256sum "$RUNNER_TEMP/sam2.1_hiera_tiny.pt"
+          python -m pip install torch==2.7.1+cpu torchvision==0.22.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'numpy==1.26.4' 'pillow==11.2.1' 'hydra-core==1.3.2' 'iopath==0.1.10' 'tqdm==4.67.1'
+          mkdir -p build
+          python scripts/ai/verify-sam2-video.py --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" | tee build/sam2-video-reference.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam2-video-reference
+          path: build/sam2-video-reference.json
+          if-no-files-found: error
+          retention-days: 7
