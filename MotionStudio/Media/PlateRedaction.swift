@@ -19,6 +19,10 @@ enum PlateDetector {
     }
 
     static func detect(in image: CIImage, orientation: CGImagePropertyOrientation = .up) throws -> [CGRect] {
+        try candidates(in: image, orientation: orientation).map(\.bounds)
+    }
+
+    static func candidates(in image: CIImage, orientation: CGImagePropertyOrientation = .up) throws -> [PrivacyDetection] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         let languages = try request.supportedRecognitionLanguages()
@@ -27,9 +31,10 @@ enum PlateDetector {
         try VNImageRequestHandler(ciImage: image, orientation: orientation).perform([request])
 
         return (request.results ?? []).compactMap { observation in
-            guard observation.topCandidates(3).contains(where: { matches($0.string) }) else { return nil }
+            guard let reading = observation.topCandidates(3).first(where: { matches($0.string) }) else { return nil }
             let bounds = observation.boundingBox
-            return CGRect(x: bounds.minX, y: 1 - bounds.maxY, width: bounds.width, height: bounds.height)
+            return PrivacyDetection(bounds: CGRect(x: bounds.minX, y: 1 - bounds.maxY, width: bounds.width, height: bounds.height),
+                                    confidence: reading.confidence)
         }
     }
 }

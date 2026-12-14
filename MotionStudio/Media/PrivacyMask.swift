@@ -86,7 +86,7 @@ struct PrivacyShape: Codable, Equatable {
             return path.copy(strokingWithWidth: max(1e-6, hypot(a.x - b.x, a.y - b.y)), lineCap: .round, lineJoin: .round, miterLimit: 1)
         }
         if form == .circle {
-            let box = CGPath(rect: bounds, transform: nil).boundingBoxOfPath
+            let box = bounds
             let a = transform(CGPoint(x: box.minX, y: box.minY)), b = transform(CGPoint(x: box.maxX, y: box.maxY))
             let diameter = min(abs(a.x - b.x), abs(a.y - b.y))
             path.addEllipse(in: CGRect(x: (a.x + b.x - diameter) / 2, y: (a.y + b.y - diameter) / 2, width: diameter, height: diameter))
@@ -146,7 +146,7 @@ struct PrivacyEffect: Codable, Equatable {
     var enabled: Bool {
         opacity > 0 && (style == .solid || style == .surrounding || (style == .image ? artwork != nil : strength > 0))
     }
-    var mayExpose: Bool { !enabled || opacity < 1 || feather > 0 || [.mosaic, .gaussian, .box].contains(style) }
+    var mayExpose: Bool { !enabled || opacity < 1 || feather > 0 || padding < 0 || [.mosaic, .gaussian, .box].contains(style) }
 
     enum Preset: String, CaseIterable, Identifiable {
         case light = "약하게", medium = "보통", strong = "강하게", opaque = "완전 가림"
@@ -294,7 +294,7 @@ struct PlateTrackResult: Codable, Equatable {
     }
 
     func review(at frame: Int) -> Bool {
-        needsReview(at: frame) || (hasDetections && !(reviewed ?? []).contains { $0.contains(frame) })
+        !(reviewed ?? []).contains { $0.contains(frame) }
     }
 
     mutating func invalidateReview() { reviewed = nil }

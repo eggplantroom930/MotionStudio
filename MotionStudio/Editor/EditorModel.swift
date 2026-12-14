@@ -1377,7 +1377,7 @@ final class EditorModel: ObservableObject {
         installPrivacy(value, remember: false, invalidateReview: false)
     }
 
-    func scanPrivacy(_ kind: PrivacyKind, scope: PrivacyScope, region: CGRect? = nil) {
+    func scanPrivacy(_ kind: PrivacyKind, scope: PrivacyScope, region: PrivacyShape? = nil) {
         guard let clip, !isBusy, hasTimelineSelection, playheadGap == nil else { return }
         pause()
         let range: ClosedRange<Int>
@@ -1387,7 +1387,8 @@ final class EditorModel: ObservableObject {
         case .source: range = 0...(clip.frames.timestamps.count - 1)
         }
         var analysis = privacySettings
-        analysis.roi = region
+        analysis.roi = region?.bounds
+        analysis.roiOutline = region
         let model = PrivacyModel.selected(for: kind)
         let defaultMethod: TrackingMode = kind == .plate ? .opticalFlowPlanar : .vision
         let mode: TrackingMode = TrackingMode.available.contains(defaultMethod) ? defaultMethod : .vision

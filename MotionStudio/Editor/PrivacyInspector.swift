@@ -31,7 +31,7 @@ struct PrivacyInspector: View {
             }
             Toggle("선택한 마스크 안에서 감지", isOn: $useRegion)
             Button("자동 감지", systemImage: "viewfinder") {
-                model.scanPrivacy(detectionKind, scope: scope, region: useRegion ? model.currentPrivacySample?.shape?.bounds : nil)
+                model.scanPrivacy(detectionKind, scope: scope, region: useRegion ? model.currentPrivacySample?.shape : nil)
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.isBusy || model.clip == nil || (useRegion && model.currentPrivacySample?.shape == nil))

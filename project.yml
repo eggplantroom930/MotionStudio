@@ -21,6 +21,10 @@ targets:
       - Native/AITracker
       - path: ThirdParty/OpenCV-LICENSE.txt
         buildPhase: resources
+      - path: ThirdParty/OpenImageModels-LICENSE.txt
+        buildPhase: resources
+      - path: ThirdParty/YuNet-LICENSE.txt
+        buildPhase: resources
       - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
     settings:

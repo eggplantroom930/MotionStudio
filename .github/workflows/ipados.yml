@@ -249,9 +249,8 @@ jobs:
           ln -sf libonnxruntime.so.1.24.2 "$runtime/libonnxruntime.so.1"
           g++ -shared -fPIC -O2 -std=c++17 -DMS_AI_ONNX=1 -I"$RUNNER_TEMP/onnx-include" Native/AITracker/AITracker.cpp \
             -L"$runtime" -l:libonnxruntime.so.1.24.2 -Wl,-rpath,"$runtime" -o build/privacy-bridge.so
-          ffmpeg -loglevel error -i MotionStudioTests/Fixtures/moving-plate.mp4 -frames:v 1 build/plate-fixture.png
           python scripts/ai/validate-privacy-models.py --cache build/privacy-models --native build/privacy-bridge.so \
-            --image build/plate-fixture.png --with-face | tee build/privacy-benchmark.json
+            --image MotionStudioTests/Fixtures/moving-plate-first.png --with-face --synthetic | tee build/privacy-benchmark.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -92,6 +92,21 @@ final class PrivacyMaskTests: XCTestCase {
         XCTAssertLessThan(value(result, x: 120, y: 38), 8)
     }
 
+    func testBidirectionalMaskReplayPreservesManualAnchorAndOtherFrames() async throws {
+        let clip = try await MediaImport.open(fixtureURL(named: "moving-plate"))
+        let silhouette = PrivacyShape(CGRect(x: 0.20, y: 0.31, width: 0.46, height: 0.34), form: .quad)
+        let pastAnchor = PrivacySample(frame: 0, shape: silhouette, confidence: nil, state: .manual)
+        let current = PrivacySample(frame: 4, shape: silhouette, confidence: nil, state: .manual)
+        let mask = PrivacyMask(name: "번호판", kind: .plate, samples: [pastAnchor, current])
+        let result = try await PrivacyTracker.retrack(mask, seed: current, in: clip, range: 1...7, direction: .both,
+                                                      settings: PrivacyAnalysis()) { _ in }
+        XCTAssertEqual(result.id, mask.id)
+        XCTAssertEqual(result.samples.map(\.frame), Array(0...7))
+        XCTAssertEqual(result.sample(at: 0), pastAnchor)
+        XCTAssertEqual(result.sample(at: 4), current)
+        XCTAssertNil(result.sample(at: 8))
+    }
+
     private func value(_ image: CIImage, x: CGFloat, y: CGFloat) -> UInt8 {
         let context = CIContext(options: [.useSoftwareRenderer: true])
         var pixels = [UInt8](repeating: 0, count: 4)

@@ -23,6 +23,7 @@ struct PrivacyAnalysis: Codable, Equatable {
     var maximumObjects: Int = 24
     var proxyEdge: CGFloat = 1280
     var roi: CGRect? = nil
+    var roiOutline: PrivacyShape? = nil
     var refineDetections = false
     var stability: Double = 0.65
 
@@ -103,6 +104,10 @@ final class PrivacyDetector {
                 found += try detect(in: image, tile: crop, threshold: settings.threshold)
             }
         }
+        if let outline = settings.roiOutline {
+            let path = outline.path { $0 }
+            found.removeAll { !path.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), using: .evenOdd) }
+        }
         return Self.merge(found, overlap: settings.overlap, limit: settings.maximumObjects)
     }
 
@@ -134,7 +139,7 @@ final class PrivacyDetector {
             let ratio = min(1, 1920 / max(crop.width, crop.height))
             let small = patch.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
             if model.backend == .ocr {
-                results = try PlateDetector.detect(in: small).map { PrivacyDetection(bounds: $0, confidence: 1) }
+                results = try PlateDetector.candidates(in: small).filter { $0.confidence >= threshold }
             } else {
                 let request = VNDetectFaceRectanglesRequest()
                 try VNImageRequestHandler(ciImage: small).perform([request])
