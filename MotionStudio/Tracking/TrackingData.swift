@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreMedia
 
 struct PixelRect: Codable, Equatable {
     let x: Double
@@ -93,10 +94,18 @@ struct TrackingResult: Codable, Equatable {
         return samples.indices.contains(offset) ? samples[offset] : nil
     }
 
-    func replacingSuffix(with correction: TrackingResult) -> TrackingResult {
-        guard let start = correction.samples.first?.frameIndex, sample(at: start) != nil else { return correction }
+    func replacingSuffix(with correction: TrackingResult, timestamps: [CMTime] = []) -> TrackingResult {
+        guard let start = correction.samples.first?.frameIndex else { return self }
+        let prefix = Array(samples.prefix { $0.frameIndex < start })
+        var gap: [TrackSample] = []
+        if let last = prefix.last, last.frameIndex + 1 < start, timestamps.indices.contains(start) {
+            gap = ((last.frameIndex + 1)..<start).map { index in
+                TrackSample(frameIndex: index, presentationTime: MediaTimestamp(timestamps[index]), state: .lost,
+                            bounds: nil, confidence: 0)
+            }
+        }
         return TrackingResult(source: source, termination: correction.termination,
-                              samples: Array(samples.prefix { $0.frameIndex < start }) + correction.samples)
+                              samples: prefix + gap + correction.samples)
     }
 }
 

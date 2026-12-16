@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import CoreMedia
+import AVFoundation
 import XCTest
 @testable import MotionStudio
 
@@ -61,7 +62,49 @@ final class PreviewControlTests: XCTestCase {
         XCTAssertNotNil(preview.frame(at: timestamp(6), strength: 1)?.region)
         XCTAssertEqual(preview.lastTime, timestamp(9))
         XCTAssertEqual(result.subset(in: 4...9)?.samples.first?.frameIndex, 6)
+
+        let ended = TrackingResult(source: metadata, termination: .targetLost, samples: Array(samples.prefix(4)))
+        let corrected = TrackingResult(source: metadata, termination: .endOfClip, samples: Array(samples.suffix(4)))
+        let merged = ended.replacingSuffix(with: corrected, timestamps: (0...9).map(timestamp))
+        XCTAssertEqual(merged.samples.map(\.frameIndex), Array(0...9))
+        XCTAssertEqual(Array(merged.samples.prefix(4)), ended.samples)
+        XCTAssertEqual(merged.sample(at: 4)?.state, .lost)
+        XCTAssertEqual(merged.sample(at: 5)?.state, .lost)
+        XCTAssertEqual(merged.sample(at: 6), corrected.samples.first)
     }
+
+    #if os(iOS)
+    @MainActor
+    func testCutNameAndDeleteCanBeUndoneAndRedone() async throws {
+        let model = EditorModel()
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "moving-subject", withExtension: "mp4"))
+        let imported = await model.importVideo { try await MediaImport.open(fixture) }
+        XCTAssertTrue(imported)
+        model.seek(to: 8)
+        model.splitAtPlayhead()
+        XCTAssertEqual(model.cuts.count, 2)
+        model.renameSelectedCut("두 번째 컷")
+        XCTAssertEqual(model.selectedCutName, "두 번째 컷")
+        model.undoTimelineEdit()
+        try await settleHistory(model)
+        XCTAssertNil(model.selectedCutName)
+        model.redoTimelineEdit()
+        try await settleHistory(model)
+        XCTAssertEqual(model.selectedCutName, "두 번째 컷")
+        model.deleteTimelineCut(ripple: true)
+        XCTAssertEqual(model.cuts.count, 1)
+        model.undoTimelineEdit()
+        try await settleHistory(model)
+        XCTAssertEqual(model.cuts.count, 2)
+        XCTAssertEqual(model.selectedCutName, "두 번째 컷")
+    }
+
+    @MainActor
+    private func settleHistory(_ model: EditorModel) async throws {
+        for _ in 0..<100 where model.isOpeningCut { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(model.isOpeningCut)
+    }
+    #endif
 
     func testAIMotionFitRejectsOutliersAndKeepsRotationAndScale() throws {
         var samples: [AIMotionFit.Match] = []

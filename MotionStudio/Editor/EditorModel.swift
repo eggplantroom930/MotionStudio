@@ -193,6 +193,10 @@ final class EditorModel: ObservableObject {
 
     private var activeTrackingResult: TrackingResult? { activeCinematicPlan == nil ? result : cinematic?.subject }
     var currentSample: TrackSample? { activeTrackingResult?.sample(at: frameIndex) }
+    var canCorrectTracking: Bool {
+        canSelect && keptFrames.contains(frameIndex) &&
+            activeTrackingResult?.samples.first.map { $0.frameIndex <= frameIndex } == true
+    }
     var canPickCinematicTarget: Bool { clip != nil && hasTimelineSelection && playheadGap == nil && !isBusy && isCinematicSeedFrame(frameIndex) }
     var canAnalyzeCinematicTarget: Bool { cinematicTarget.map { isCinematicSeedFrame($0.frameIndex) } ?? true }
     var activeCinematicPlan: CinematicPlan? { isCinematicEnabled ? cinematic?.plan : nil }
@@ -631,7 +635,7 @@ final class EditorModel: ObservableObject {
     }
 
     func startCorrection() {
-        guard canSelect, let clip, let result = activeTrackingResult, currentSample != nil else { return }
+        guard canCorrectTracking, let clip, let result = activeTrackingResult else { return }
         correctingFrame = frameIndex
         if subjectSelection == nil, let sample = result.samples.last(where: { $0.frameIndex <= frameIndex && $0.bounds != nil }) {
             editSelection(from: sample, geometry: clip.geometry)
@@ -762,7 +766,7 @@ final class EditorModel: ObservableObject {
     }
 
     func selectCut(_ id: UUID) {
-        guard id != activeCutID, !isBusy, let next = cuts.first(where: { $0.id == id }) else { return }
+        guard id != activeCutID || playheadGap != nil, !isBusy, let next = cuts.first(where: { $0.id == id }) else { return }
         commitPendingEdit()
         pause()
         cuts = recordedCuts
@@ -1082,6 +1086,7 @@ final class EditorModel: ObservableObject {
         applyCutLook(cut.look ?? legacyCutLook)
         speedPreview = nil
         applyingProject = false
+        previewCache.removeAllObjects()
         loadPreview()
         scheduleProjectSave(recordEdit: recordEdit)
 
@@ -1572,7 +1577,7 @@ final class EditorModel: ObservableObject {
                     status = "같은 피사체를 다시 확인하지 못했습니다. 기존 추적을 보존했습니다."
                     return
                 }
-                let next = prefix?.replacingSuffix(with: tracked) ?? tracked
+                let next = prefix?.replacingSuffix(with: tracked, timestamps: clip.frames.timestamps) ?? tracked
                 let motion = try await TrackingPreview.prepare(result: next, geometry: clip.geometry)
                 var revisedCinema: CinematicEdit?
                 if let previousCinema {

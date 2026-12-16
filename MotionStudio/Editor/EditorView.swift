@@ -573,7 +573,7 @@ struct EditorView: View {
                     .buttonStyle(.bordered)
                     .disabled(!model.canSelect)
             }
-            if model.currentSample != nil, model.correctingFrame == nil {
+            if model.canCorrectTracking, model.correctingFrame == nil {
                 Button("이 프레임부터 수정", action: model.startCorrection)
                     .buttonStyle(.bordered)
                     .disabled(!model.canSelect)
