@@ -5,6 +5,30 @@ import XCTest
 @testable import MotionStudio
 
 final class PreviewControlTests: XCTestCase {
+    func testTwoFingerPanAfterZoomKeepsTheImageInsideTheViewport() {
+        let original = InspectionViewport(scale: 2, offset: CGPoint(x: -0.5, y: -0.5))
+        let start = CGPoint(x: 0.3, y: 0.7)
+        let shifted = original.transformed(by: 1, from: start, to: CGPoint(x: 0.5, y: 0.4))
+        XCTAssertEqual(shifted.scale, 2)
+        XCTAssertEqual(shifted.offset.x, -0.3, accuracy: 0.00001)
+        XCTAssertEqual(shifted.offset.y, -0.8, accuracy: 0.00001)
+        let fitted = shifted.transformed(by: 0.1, from: start, to: .zero)
+        XCTAssertEqual(fitted, InspectionViewport())
+    }
+
+    func testSpeedCorrectionSupportsRecedingSubjects() throws {
+        let samples: [(CGFloat, CGSize)] = (0...40).map { index in
+            let time = CGFloat(index) / 10
+            let size = exp(-0.09 * time - 0.19 * max(0, time - 2))
+            return (time, CGSize(width: size, height: size))
+        }
+        for mode in SpeedAnalysisMode.available {
+            let curve = try XCTUnwrap(ApproachSpeedCurve(samples: samples, mode: mode))
+            XCTAssertGreaterThan(curve.rate(at: 1, strength: 1), 1.03, mode.title)
+            XCTAssertLessThan(curve.rate(at: 3, strength: 1), 0.97, mode.title)
+        }
+    }
+
     func testPinchKeepsTheTouchedPointAndReturnsToFit() {
         let anchor = CGPoint(x: 0.28, y: 0.71)
         let enlarged = InspectionViewport().magnified(by: 2.5, at: anchor)

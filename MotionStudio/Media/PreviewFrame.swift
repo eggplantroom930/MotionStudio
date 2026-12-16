@@ -21,6 +21,13 @@ enum PreviewFrame {
 
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
+    static func applyingBlur(to image: CGImage, effect: MotionBlurEffect, at time: CMTime, spacing: Double) async -> CGImage {
+        guard effect.settings.enabled else { return image }
+        let input = CIImage(cgImage: image)
+        let blurred = effect.apply(to: input, at: time, spacing: spacing)
+        return context.createCGImage(blurred, from: input.extent) ?? image
+    }
+
     static func image(in clip: VideoClip, at time: CMTime, masks: [CGRect] = [], cover: PlateCover = .mosaic,
                       quality: Quality = .auto, layers: [PrivacyLayer] = []) async throws -> CGImage {
         let edge = max(1, quality.edge(for: clip.geometry.displaySize, automatic: 2048))

@@ -175,15 +175,15 @@ struct PrivacyModelManager: View {
                     Section("카메라 및 포인트 추적") {
                         if let cameraModel {
                             Picker("기본 카메라 추적", selection: cameraModel) {
-                                ForEach(TrackingMode.available) { Text($0.title).tag($0) }
+                                ForEach(TrackingMode.available) { Text($0.loadTitle).tag($0) }
                             }
                         }
                         if let pointModel {
                             Picker("시네마틱 포인트 모델", selection: pointModel) {
-                                ForEach(CinematicTracker.available) { Text($0.title).tag($0) }
+                                ForEach(CinematicTracker.available) { Text($0.loadTitle).tag($0) }
                             }
                             ForEach(([.openCVXFeat] + CinematicTracker.pointModels).filter { !CinematicTracker.available.contains($0) }) { model in
-                                LabeledContent(model.title, value: "가중치 미포함")
+                                LabeledContent(model.loadTitle, value: "가중치 미포함")
                             }
                         }
                     }

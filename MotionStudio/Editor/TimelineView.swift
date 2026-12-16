@@ -20,13 +20,13 @@ struct TimelineView: View {
                 .keyboardShortcut(.leftArrow, modifiers: [])
                 .disabled(!model.canStepFrame(by: -1))
 
-                Button(action: sequenceWorkspace ? model.toggleSequencePlayback : model.togglePlayback) {
-                    let playing = model.isPlaying || model.isSequencePlaying
+                Button(action: { model.toggleTransport(sequence: sequenceWorkspace) }) {
+                    let playing = model.transportPlaying
                     Label(playing ? "일시 정지" : "재생", systemImage: playing ? "pause.fill" : "play.fill")
                     .labelStyle(.iconOnly)
                 }
                 .keyboardShortcut(.space, modifiers: [])
-                .disabled(model.cinematicSelectionDraft != nil)
+                .disabled(!model.canToggleTransport || model.isEnteringTimelineText)
 
                 Button { model.stepFrame(by: 1) } label: {
                     Label("다음 프레임", systemImage: "forward.frame").labelStyle(.iconOnly)
@@ -37,13 +37,14 @@ struct TimelineView: View {
                     Label("마지막 프레임", systemImage: "forward.end").labelStyle(.iconOnly)
                 }
 
-                if model.playbackSubject?.canBalanceApproach == true {
+                if model.hasTimelineSelection {
                     Button(action: model.toggleSpeedPreview) {
                         Image(systemName: model.speedPreviewEnabled ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.33percent")
                             .foregroundStyle(model.speedPreviewEnabled ? EditorPalette.accent : Color.secondary)
                     }
                     .accessibilityLabel(model.speedPreviewEnabled ? "접근 속도 보정 끄기" : "접근 속도 보정 켜기")
                     .accessibilityValue("\(model.currentPreviewSpeed.formatted(.number.precision(.fractionLength(2))))배")
+                    .disabled(model.isBusy)
                 }
 
                 Button { showingTrim.toggle() } label: {
@@ -114,7 +115,7 @@ struct TimelineView: View {
                         let last = selected ? model.keptFrames.upperBound : cut.trim.last
                         Button { model.selectCut(cut.id) } label: {
                             HStack(spacing: 6) {
-                                Text("컷 \(index + 1)").fontWeight(.semibold)
+                                Text(cut.displayName(fallback: "컷 \(index + 1)")).fontWeight(.semibold)
                                 Text("\(first + 1)–\(last + 1)").monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }

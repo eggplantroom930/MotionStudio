@@ -24,6 +24,16 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    var loadTitle: String {
+        let tier: String
+        switch self {
+        case .vision, .opticalFlowFast: tier = "가벼움"
+        case .opticalFlowAccurate, .opticalFlowPlanar: tier = "균형"
+        case .opticalFlowSpatial, .opticalFlowXFeat: tier = "보통"
+        }
+        return "\(title) · \(tier)"
+    }
+
     static var available: [Self] {
         #if MOTIONSTUDIO_OPENCV
         allCases.filter { $0 != .opticalFlowXFeat || xfeatURL != nil }

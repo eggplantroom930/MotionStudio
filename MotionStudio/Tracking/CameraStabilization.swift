@@ -8,9 +8,34 @@ struct CameraStabilization: Codable, Equatable {
         let time: MediaTimestamp
         let segment: Int
         let position: CGPoint
+        var measuredPosition: CGPoint?
     }
 
     let corrections: [Sample]
+
+    func measuredDisplacement(from start: CMTime, to end: CMTime) -> CGVector? {
+        guard let first = samplePosition(at: start), let last = samplePosition(at: end), first.segment == last.segment else { return nil }
+        return CGVector(dx: last.position.x - first.position.x, dy: last.position.y - first.position.y)
+    }
+
+    private func samplePosition(at time: CMTime) -> (segment: Int, position: CGPoint)? {
+        guard time.isNumeric, let first = corrections.first, let final = corrections.last,
+              time >= first.time.time, time <= final.time.time else { return nil }
+        var low = 0, high = corrections.count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if corrections[middle].time.time <= time { low = middle } else { high = middle - 1 }
+        }
+        let a = corrections[low]
+        let from = a.measuredPosition ?? a.position
+        if time == a.time.time { return (a.segment, from) }
+        guard low + 1 < corrections.count else { return nil }
+        let b = corrections[low + 1]
+        guard a.segment == b.segment else { return nil }
+        let to = b.measuredPosition ?? b.position
+        let fraction = CMTimeSubtract(time, a.time.time).seconds / CMTimeSubtract(b.time.time, a.time.time).seconds
+        return (a.segment, CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction))
+    }
 
     func translation(at time: CMTime, strength: Double, margin: CGFloat, framing: StabilizationFraming) -> CGVector {
         guard time.isNumeric, let first = corrections.first, let last = corrections.last,
@@ -72,7 +97,7 @@ struct CameraStabilization: Codable, Equatable {
             let t = min(1, max(0, distance / 0.16))
             let fade = t * t * (3 - 2 * t)
             let correction = CGPoint(x: (trend.x - point.position.x) * fade, y: (trend.y - point.position.y) * fade)
-            smoothed.append(Sample(time: point.time, segment: point.segment, position: correction))
+            smoothed.append(Sample(time: point.time, segment: point.segment, position: correction, measuredPosition: point.position))
         }
         return Self(corrections: smoothed)
     }

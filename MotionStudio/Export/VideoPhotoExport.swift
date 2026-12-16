@@ -98,6 +98,10 @@ enum VideoPhotoExport {
         var lockStrength: Double = 0
         var zoom: CGFloat = 1
         var speedStrength: Double = 0
+        var speedMode: SpeedAnalysisMode = .light
+        var speedTracking: TrackingPreview?
+        var motionBlur = MotionBlurSettings()
+        var blurCamera: CameraStabilization?
         var edges: StabilizationEdges = .black
         var framing = StabilizationFraming()
         var cameraMotion: CameraStabilization?
@@ -109,6 +113,10 @@ enum VideoPhotoExport {
 
         var viewport: StabilizationViewport {
             .init(zoom: zoom, edges: edges)
+        }
+
+        var blurEffect: MotionBlurEffect {
+            .init(settings: motionBlur, tracking: tracking ?? speedTracking, camera: blurCamera ?? cameraMotion)
         }
     }
 
@@ -130,8 +138,10 @@ enum VideoPhotoExport {
             let index = frames.index(atOrBefore: time)
             let regions = appearance.plates?.masks(at: index) ?? []
             let layers = appearance.plates?.layers(at: index) ?? []
-            let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover,
+            let redacted = PlateRedaction.render(source, regions: regions, cover: appearance.cover,
                                                layers: layers, sourceSize: clip.geometry.displaySize)
+            let masked = appearance.blurEffect.apply(to: redacted, at: time,
+                spacing: MotionBlurEffect.spacing(at: index, in: frames.timestamps))
             if let plan = appearance.cinematicPlan {
                 let transform = plan.transform(at: time, zoomLimit: appearance.cinematicZoomLimit)
                 let result = renderSourceViewport(masked, transform: transform)

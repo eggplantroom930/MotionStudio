@@ -15,6 +15,63 @@
 #include <utility>
 #include <vector>
 
+int32_t ms_cv_speed_derivatives(const double *times, const double *values, size_t count,
+                                int32_t method, double *slopes) {
+    if (!times || !values || !slopes || count < 4 || (method != 1 && method != 2)) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!std::isfinite(times[i]) || !std::isfinite(values[i]) || (i > 0 && times[i] <= times[i - 1])) return 0;
+    }
+    try {
+        if (method == 1) {
+            cv::KalmanFilter filter(2, 1, 0, CV_64F);
+            filter.measurementMatrix.at<double>(0, 0) = 1;
+            filter.measurementNoiseCov.at<double>(0, 0) = 0.00035;
+            cv::Mat measurement(1, 1, CV_64F);
+            const auto run = [&](bool backward) {
+                const size_t start = backward ? count - 1 : 0;
+                filter.statePost.at<double>(0) = values[start];
+                filter.statePost.at<double>(1) = 0;
+                cv::setIdentity(filter.errorCovPost, cv::Scalar(0.04));
+                for (size_t step = 0; step < count; ++step) {
+                    const size_t i = backward ? count - 1 - step : step;
+                    if (step > 0) {
+                        const double dt = times[i] - times[backward ? i + 1 : i - 1];
+                        filter.transitionMatrix.at<double>(0, 1) = dt;
+                        cv::setIdentity(filter.processNoiseCov, cv::Scalar(0.003 * std::abs(dt)));
+                        filter.predict();
+                        measurement.at<double>(0) = values[i];
+                        filter.correct(measurement);
+                    }
+                    const double velocity = filter.statePost.at<double>(1);
+                    slopes[i] = backward ? 0.5 * (slopes[i] + velocity) : velocity;
+                }
+            };
+            run(false);
+            run(true);
+        } else {
+            size_t left = 0, right = 0;
+            std::vector<cv::Point2f> samples;
+            samples.reserve(43);
+            for (size_t i = 0; i < count; ++i) {
+                while (left < i && times[left] < times[i] - 0.55) ++left;
+                while (right + 1 < count && times[right + 1] <= times[i] + 0.55) ++right;
+                const size_t start = left == right && left > 0 ? left - 1 : left;
+                const size_t end = left == right && right + 1 < count ? right + 1 : right;
+                const size_t stride = std::max<size_t>(1, (end - start + 41) / 42);
+                samples.clear();
+                for (size_t j = start; j < end; j += stride) {
+                    samples.emplace_back(times[j] - times[i], values[j] - values[i]);
+                }
+                samples.emplace_back(times[end] - times[i], values[end] - values[i]);
+                cv::Vec4f fit;
+                cv::fitLine(samples, fit, cv::DIST_HUBER, 0.014, 0.001, 0.001);
+                slopes[i] = std::abs(fit[0]) > 0.05 ? fit[1] / fit[0] : 0;
+            }
+        }
+        return 1;
+    } catch (const cv::Exception &) { return 0; }
+}
+
 namespace {
 struct Settings {
     int featureLimit;

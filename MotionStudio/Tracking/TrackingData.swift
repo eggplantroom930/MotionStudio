@@ -103,4 +103,5 @@ struct TrackingResult: Codable, Equatable {
 struct TrackingProgress {
     let processed: Int
     let total: Int
+    var detail: String?
 }

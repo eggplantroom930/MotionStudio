@@ -12,11 +12,12 @@ enum AIPointTrackingEngine {
     private static let frameValues = planeSize * 3
 
     private enum ModelError: LocalizedError {
-        case unavailable(CinematicTracker), predictionFailed(CinematicTracker)
+        case unavailable(CinematicTracker), predictionFailed(CinematicTracker), timedOut(CinematicTracker)
         var errorDescription: String? {
             switch self {
             case let .unavailable(engine): "\(engine.title) 모델을 불러올 수 없습니다."
             case let .predictionFailed(engine): "\(engine.title) 추론 중 오류가 발생했습니다."
+            case let .timedOut(engine): "\(engine.title) 분석 구간이 90초 안에 끝나지 않았습니다."
             }
         }
     }
@@ -39,8 +40,15 @@ enum AIPointTrackingEngine {
             var queries = anchors.flatMap { [Float(0), Float($0.x), Float($0.y)] }
             var xy = [Float](repeating: 0, count: window * points * 2)
             var visibility = [Float](repeating: 0, count: window * points)
+            let started = ContinuousClock.now
+            let timer = Task.detached { [self] in
+                do { try await Task.sleep(for: .seconds(90)) } catch { return }
+                ms_ai_stop(handle)
+            }
+            defer { timer.cancel() }
             let code = ms_ai_run(handle, &video, &queries, &xy, &visibility)
             try Task.checkCancellation()
+            if started.duration(to: .now) >= .seconds(90) { throw ModelError.timedOut(engine) }
             guard code == 1 else { throw ModelError.predictionFailed(engine) }
             return (xy, visibility)
         }
@@ -48,6 +56,8 @@ enum AIPointTrackingEngine {
 
     static func track(clip: VideoClip, frames: ClosedRange<Int>, selection: SubjectSelection, engine: CinematicTracker,
                       autoRecover: Bool = true, progress: @MainActor (TrackingProgress) -> Void) async throws -> TrackingResult {
+        await progress(TrackingProgress(processed: 0, total: frames.count, detail: "\(engine.title) 가중치 여는 중"))
+        try Task.checkCancellation()
         let session = try Session(engine)
         return try await withTaskCancellationHandler {
             try await run(clip: clip, frames: frames, selection: selection, session: session, autoRecover: autoRecover, progress: progress)
@@ -66,7 +76,7 @@ enum AIPointTrackingEngine {
             let unit = clip.geometry.encodedPoint(fromDisplay: point)
             return CGPoint(x: unit.x * CGFloat(edge) - 0.5, y: unit.y * CGFloat(edge) - 0.5)
         }
-        let anchors = seedPoints(selection).map(toModel)
+        let anchors = try seedPoints(selection).map(toModel)
         let outline = selection.vertices.map(toModel)
         let r = selection.bounds
         let corners = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
@@ -79,6 +89,7 @@ enum AIPointTrackingEngine {
         var windowStart = frames.lowerBound
         var buffered = 0
         var nextRead = windowStart
+        let inferenceStarted = ContinuousClock.now
         while windowStart <= frames.upperBound {
             try Task.checkCancellation()
             while buffered < window, nextRead <= frames.upperBound {
@@ -95,6 +106,9 @@ enum AIPointTrackingEngine {
             if buffered < window {
                 for slot in buffered..<window { copySlot(in: &buffer, from: buffered - 1, to: slot, count: 1) }
             }
+            let elapsed = inferenceStarted.duration(to: .now).components.seconds
+            let detail = predictions.isEmpty ? "첫 16프레임 구간 분석 중" : "\(buffered)프레임 구간 분석 중 · 경과 \(elapsed)초"
+            await progress(TrackingProgress(processed: predictions.count, total: frames.count, detail: detail))
             let (coordinates, scores) = try session.run(video: &buffer, anchors: anchors.map(anchorFit.apply))
             var fits: [AIMotionFit?] = [anchorFit]
             for slot in 1..<buffered {
@@ -130,17 +144,23 @@ enum AIPointTrackingEngine {
         return TrackingResult(source: clip.metadata, termination: samples.last?.state == .lost ? .targetLost : .endOfClip, samples: samples)
     }
 
-    private static func seedPoints(_ selection: SubjectSelection) -> [CGPoint] {
-        let center = CGPoint(x: selection.vertices.reduce(0) { $0 + $1.x } / CGFloat(selection.vertices.count),
-                             y: selection.vertices.reduce(0) { $0 + $1.y } / CGFloat(selection.vertices.count))
+    private static func seedPoints(_ selection: SubjectSelection) throws -> [CGPoint] {
         let bounds = selection.bounds
-        return [0.22, 0.5, 0.78].flatMap { y in
-            [0.22, 0.5, 0.78].map { x in
-                var point = CGPoint(x: bounds.minX + bounds.width * x, y: bounds.minY + bounds.height * y)
-                while !selection.contains(point) {
-                    point = CGPoint(x: center.x + (point.x - center.x) * 0.6, y: center.y + (point.y - center.y) * 0.6)
-                }
-                return point
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: bounds.minX + bounds.width * x, y: bounds.minY + bounds.height * y)
+        }
+        let candidates = (1...15).flatMap { row in
+            (1...15).map { column in point(CGFloat(column) / 16, CGFloat(row) / 16) }
+        }.filter(selection.contains)
+        let grid: [CGFloat] = [0.22, 0.5, 0.78]
+        return try grid.flatMap { y in
+            try grid.map { x in
+                let target = point(x, y)
+                if selection.contains(target) { return target }
+                guard let nearest = candidates.min(by: {
+                    hypot($0.x - target.x, $0.y - target.y) < hypot($1.x - target.x, $1.y - target.y)
+                }) else { throw TrackingBackendError.processingFailed }
+                return nearest
             }
         }
     }

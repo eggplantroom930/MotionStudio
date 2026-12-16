@@ -16,6 +16,10 @@ struct ProjectSnapshot: Codable, Equatable {
         var lockStrength = 1.0
         var speedEnabled = false
         var speedStrength = 1.0
+        var speedMode: SpeedAnalysisMode?
+        var speedEvidence: TrackingResult?
+        var speedEngineUsed: CinematicTracker?
+        var blur: MotionBlurSettings?
         var zoom = 1.0
         var edges: StabilizationEdges = .fill
         var framing: StabilizationFraming?
@@ -39,6 +43,7 @@ struct ProjectSnapshot: Codable, Equatable {
     var activeCutID: UUID?
     var media: [TimelineSource]?
     var primaryMedia: TimelineSource?
+    var playheadGap: MediaTimestamp?
 }
 
 struct RecentProject: Codable, Equatable, Identifiable {

@@ -17,13 +17,16 @@ final class MovieDelivery: Identifiable {
         isFrameSequence = false
     }
 
-    init(sourceName: String, container: VideoPhotoExport.Container, cutNumbers: [Int?] = [nil]) throws {
+    init(sourceName: String, container: VideoPhotoExport.Container, cutNumbers: [Int?] = [nil], cutNames: [String?] = []) throws {
         let directory = URL.temporaryDirectory.appending(path: id.uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let name = String((sourceName as NSString).deletingPathExtension.prefix(48))
-        urls = cutNumbers.map { number in
+        urls = cutNumbers.enumerated().map { index, number in
             let suffix = number.map { String(format: "-컷-%02d", $0) } ?? "-편집"
-            return directory.appending(path: name + suffix + "." + container.rawValue)
+            let custom = cutNames.indices.contains(index) ? cutNames[index] : nil
+            let invalid = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
+            let base = custom.map { String($0.components(separatedBy: invalid).joined(separator: "-").prefix(48)) } ?? name
+            return directory.appending(path: base + suffix + "." + container.rawValue)
         }
         source = nil
         temporaryDirectory = directory

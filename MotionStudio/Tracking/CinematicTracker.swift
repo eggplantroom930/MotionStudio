@@ -1,12 +1,13 @@
 import AVFoundation
 
 enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
-    case highest, openCV, openCVSpatial, openCVXFeat, coTracker3, tapir, tapirStandard, tapirOnlineBoots
+    case highest, openCVFast, openCV, openCVSpatial, openCVXFeat, coTracker3, tapir, tapirStandard, tapirOnlineBoots
     var id: Self { self }
 
     var title: String {
         switch self {
         case .highest: "최고 품질 · 자동"
+        case .openCVFast: "OpenCV 고속 LK"
         case .openCV: "OpenCV 고정밀"
         case .openCVSpatial: "OpenCV 입체 물체 · 자세 변화"
         case .openCVXFeat: "입체 물체 · XFeat 복귀 모델"
@@ -15,6 +16,20 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         case .tapirStandard: "표준 TAPIR"
         case .tapirOnlineBoots: "Online BootsTAPIR · 구간 분석"
         }
+    }
+
+    var loadTitle: String {
+        let load: String
+        switch self {
+        case .highest: load = "자동 · 가변"
+        case .openCVFast: load = "1 · 가벼움"
+        case .openCV: load = "2 · 균형"
+        case .openCVSpatial, .openCVXFeat: load = "3 · 보통"
+        case .tapirStandard: load = "4 · 무거움"
+        case .coTracker3: load = "5 · 고부하"
+        case .tapir, .tapirOnlineBoots: load = "6 · 매우 무거움"
+        }
+        return "\(title) · \(load)"
     }
 
     var modelName: String? {
@@ -30,7 +45,7 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
     static let pointModels: [Self] = [.coTracker3, .tapir, .tapirStandard, .tapirOnlineBoots]
 
     static var available: [Self] {
-        let classical: [Self] = [.highest, .openCV, .openCVSpatial]
+        let classical: [Self] = [.highest, .openCVFast, .openCV, .openCVSpatial]
         #if MOTIONSTUDIO_AI
         let recovery: [Self] = TrackingMode.xfeatURL != nil ? [.openCVXFeat] : []
         return classical + recovery + pointModels.filter { $0.modelURL != nil }
@@ -56,6 +71,7 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         func classical(_ candidate: Self) async throws -> TrackingResult {
             let mode: TrackingMode
             switch candidate {
+            case .openCVFast: mode = .opticalFlowFast
             case .openCVSpatial: mode = .opticalFlowSpatial
             case .openCVXFeat: mode = .opticalFlowXFeat
             default: mode = .opticalFlowAccurate
@@ -65,7 +81,7 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
                                                   autoRecover: autoRecover) { progress(candidate, $0) }
         }
 
-        var engine: Self = requested == .openCVSpatial || requested == .openCVXFeat ? requested : .openCV
+        var engine: Self = requested == .highest ? .openCV : requested
         var best = try await classical(engine)
         guard requested == .highest, best.termination == .targetLost || isUnstable(best) else { return (best, engine) }
 
@@ -80,8 +96,8 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
                 if improves(candidate, on: best) { best = candidate; engine = .openCVXFeat }
             } catch { try Task.checkCancellation() }
         }
-        if best.termination == .targetLost || isUnstable(best) {
-            for candidate in [Self.coTracker3, .tapir] where candidate.modelURL != nil {
+        if best.termination == .targetLost || isUnstable(best), end - start < 180 {
+            if let candidate = [Self.tapirStandard, .coTracker3, .tapir].first(where: { $0.modelURL != nil }) {
                 try Task.checkCancellation()
                 do {
                     let alternative = try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection,

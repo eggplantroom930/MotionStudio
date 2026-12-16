@@ -82,11 +82,6 @@ struct SequenceTimelineView: View {
     private var toolbar: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 7) {
-                Button("이전 작업", systemImage: "arrow.uturn.backward", action: model.undoTimelineEdit)
-                    .labelStyle(.iconOnly).keyboardShortcut("z").disabled(!model.canUndoTimeline)
-                Button("다시 실행", systemImage: "arrow.uturn.forward", action: model.redoTimelineEdit)
-                    .labelStyle(.iconOnly).keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!model.canRedoTimeline)
-                Divider().frame(height: 18)
                 Button("분할", systemImage: "scissors", action: model.splitAtPlayhead)
                     .keyboardShortcut("s", modifiers: []).disabled(!model.canSplitAtPlayhead)
                 Button("삭제", systemImage: "trash") { model.deleteTimelineCut(ripple: false) }
@@ -198,7 +193,7 @@ struct SequenceTimelineView: View {
                                count: min(8, max(1, Int(width / 105) + 1)), audio: false)
                 .frame(height: 42)
                 .overlay(alignment: .bottomLeading) {
-                    Text(source?.fileName ?? "영상").font(.caption2.weight(.semibold)).lineLimit(1)
+                    Text(cut.displayName(fallback: source?.fileName ?? "영상")).font(.caption2.weight(.semibold)).lineLimit(1)
                         .padding(.horizontal, 4).padding(.vertical, 2).background(.black.opacity(0.65))
                 }
                 .clipShape(.rect(cornerRadius: 4))
@@ -219,7 +214,7 @@ struct SequenceTimelineView: View {
             else if dropCut == cut.id { dropCut = nil }
         }
         .overlay(alignment: .leading) { if dropCut == cut.id { Rectangle().fill(.orange).frame(width: 3).allowsHitTesting(false) } }
-        .accessibilityLabel(source?.fileName ?? "영상 컷")
+        .accessibilityLabel(cut.displayName(fallback: source?.fileName ?? "영상 컷"))
     }
 
     private func trimHandle(_ boundary: ClipTrim.Boundary) -> some View {

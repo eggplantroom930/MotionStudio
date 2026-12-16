@@ -36,6 +36,8 @@ struct EditorView: View {
     @State private var showingProjects = false
     @State private var showingEditor = false
     @State private var showInspector = true
+    @State private var renamingCut = false
+    @State private var cutName = ""
     @State private var inspectorTab: InspectorTab = .tracking
     @State private var confirmingRec709 = false
     @State private var rec709Target: MovieDestination = .photos
@@ -154,6 +156,12 @@ struct EditorView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .alert("컷 이름", isPresented: $renamingCut) {
+            TextField("컷 이름", text: $cutName)
+            Button("저장") { model.renameSelectedCut(cutName) }
+            Button("취소", role: .cancel) {}
+        }
+        .onChange(of: renamingCut) { _, active in model.isEnteringTimelineText = active }
         .onChange(of: inspectorTab) { _, tab in
             if tab != .cinematic { model.cancelCinematicSelection() }
         }
@@ -171,6 +179,7 @@ struct EditorView: View {
             let showsMedia = !fullscreen && cutWorkspace && model.clip != nil
             VStack(spacing: 10) {
                 header(compact: geometry.size.width < 590)
+                if model.clip != nil && !fullscreen { quickActions }
                 if wide {
                     HStack(spacing: 10) {
                         if showsMedia { mediaBin.frame(width: min(238, max(166, geometry.size.width * 0.20))) }
@@ -290,6 +299,44 @@ struct EditorView: View {
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.roundedRectangle(radius: 9))
+    }
+
+    private var quickActions: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                Button("실행 취소", systemImage: "arrow.uturn.backward", action: model.undoTimelineEdit)
+                    .labelStyle(.iconOnly).keyboardShortcut("z").disabled(!model.canUndoTimeline)
+                Button("다시 실행", systemImage: "arrow.uturn.forward", action: model.redoTimelineEdit)
+                    .labelStyle(.iconOnly).keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!model.canRedoTimeline)
+                Button(model.transportPlaying ? "일시 정지" : "재생",
+                       systemImage: model.transportPlaying ? "pause.fill" : "play.fill") {
+                    model.toggleTransport(sequence: cutWorkspace)
+                }.labelStyle(.iconOnly).disabled(!model.canToggleTransport)
+                Button("분할", systemImage: "scissors", action: model.splitAtPlayhead)
+                    .disabled(!model.canSplitAtPlayhead)
+                Menu("선택 컷", systemImage: "film") {
+                    Button("이름 바꾸기", systemImage: "pencil") {
+                        cutName = model.selectedCutName ?? ""
+                        renamingCut = true
+                    }
+                    Button("이 컷을 사진 앱에 저장", systemImage: "photo") { exportEdited(to: .photos, container: .mov) }
+                    Button("이 컷을 파일로 저장", systemImage: "folder") { exportEdited(to: .files, container: .mov) }
+                    Button("이 컷 삭제", systemImage: "trash", role: .destructive) { model.deleteTimelineCut(ripple: false) }
+                    Button("이 컷 리플 삭제", systemImage: "arrow.left.to.line", role: .destructive) { model.deleteTimelineCut(ripple: true) }
+                }.disabled(model.isBusy || !model.hasTimelineSelection)
+                Button("보정", systemImage: "slider.horizontal.3") {
+                    model.cancelCinematicSelection()
+                    cutWorkspace = false
+                    inspectorTab = .adjustment
+                    showInspector = true
+                }
+                Button("모델", systemImage: "cpu") { showingModels = true }
+                    .disabled(model.isBusy)
+            }
+            .font(.callout)
+            .buttonStyle(.bordered)
+            .disabled(model.isEnteringTimelineText)
+        }.scrollIndicators(.hidden)
     }
 
     @ViewBuilder
@@ -433,14 +480,18 @@ struct EditorView: View {
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .padding(12)
-            } else if let progress = model.cinematicProgress ?? model.progress ?? model.cameraProgress {
+            } else if let progress = model.speedProgress ?? model.cinematicProgress ?? model.progress ?? model.cameraProgress {
                 HStack {
                     ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
                         let analyzer = model.cinematicStage == .subject ? model.cinematicAnalyzingEngine?.title : nil
-                        Text("\(analyzer ?? model.cinematicStage?.rawValue ?? (model.cameraProgress == nil ? "추적" : "영상 분석")) · \(progress.processed) / \(progress.total) 프레임")
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(model.speedProgress != nil ? model.speedEngine.title : analyzer ?? model.cinematicStage?.rawValue ?? (model.cameraProgress == nil ? "추적" : "영상 분석")) · \(progress.processed) / \(progress.total) 프레임")
+                            if let detail = progress.detail { Text(detail).font(.caption2).foregroundStyle(.secondary) }
+                        }
                     }
                     Button("취소", role: .cancel) {
-                        if model.cinematicProgress != nil { model.cancelCinematic() }
+                        if model.speedProgress != nil { model.cancelSpeedAnalysis() }
+                        else if model.cinematicProgress != nil { model.cancelCinematic() }
                         else if model.cameraProgress != nil { model.cancelCameraAnalysis() }
                         else { model.cancelTracking() }
                     }
@@ -491,7 +542,7 @@ struct EditorView: View {
             }
             .disabled(model.isBusy || model.isPlaying)
             Picker("추적 엔진", selection: $model.trackingMode) {
-                ForEach(model.selectionTrackingModes) { mode in Text(mode.title).tag(mode) }
+                ForEach(model.selectionTrackingModes) { mode in Text(mode.loadTitle).tag(mode) }
             }
             .disabled(model.isBusy)
             Toggle("놓친 피사체 자동으로 다시 찾기", isOn: $model.autoRecoverSubject)
@@ -549,21 +600,11 @@ struct EditorView: View {
                 framingControls
 
                 Divider()
-                let canBalance = model.trackingPreview?.canBalanceApproach == true
-                Toggle("접근 속도 보정", isOn: $model.isApproachBalanceEnabled)
-                    .disabled(!canBalance || model.isBusy)
-                if canBalance {
-                    percentageSlider("속도 보정 강도", value: $model.approachBalanceStrength, range: 0...1)
-                        .disabled(!model.isApproachBalanceEnabled || model.isBusy)
-                    detail("미리보기 속도", "\(model.currentPreviewSpeed.formatted(.number.precision(.fractionLength(2))))×")
-                } else {
-                    Text("피사체에 가까워지는 구간을 먼저 추적하세요.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Divider()
             }
-            Picker("화면 가장자리", selection: $model.stabilizationEdges) {
+            speedControls
+            Divider()
+            if model.activeCinematicPlan == nil {
+                Picker("화면 가장자리", selection: $model.stabilizationEdges) {
                 ForEach(StabilizationEdges.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
@@ -582,8 +623,45 @@ struct EditorView: View {
                     }
                 }
             }
+            } else {
+                percentageSlider("시네마틱 최대 확대", value: $model.cinematicZoomLimit, range: CinematicPlan.zoomLimits)
+                    .disabled(model.isBusy)
+            }
+            Divider()
+            Picker("모션 블러 품질", selection: $model.motionBlur.quality) {
+                ForEach(MotionBlurSettings.Quality.allCases) { Text($0.title).tag($0) }
+            }.disabled(model.isBusy)
+            percentageSlider("모션 블러 강도", value: $model.motionBlur.strength, range: 0...1)
+                .disabled(model.isBusy)
+            if model.motionBlur.enabled && model.playbackSubject == nil && model.cameraMotion == nil {
+                Text("피사체 추적 또는 영상 안정화에서 움직임을 분석하세요.").font(.caption).foregroundStyle(.secondary)
+            }
         }
-        .disabled(model.activeCinematicPlan != nil)
+    }
+
+    private var speedControls: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Toggle("움직임 속도 보정", isOn: Binding(get: { model.speedPreviewEnabled }, set: { desired in
+                if desired != model.speedPreviewEnabled { model.toggleSpeedPreview() }
+            }))
+            Picker("속도 곡선", selection: $model.speedAnalysisMode) {
+                ForEach(SpeedAnalysisMode.available) { Text($0.title).tag($0) }
+            }
+            percentageSlider("속도 보정 강도", value: $model.approachBalanceStrength, range: 0...1)
+            Picker("피사체 측정 모델", selection: $model.speedEngine) {
+                ForEach(model.activeSpeedEngines) { Text($0.loadTitle).tag($0) }
+            }
+            Button("선택 모델로 속도 다시 측정", systemImage: "waveform.path", action: model.analyzeSpeed)
+            if let used = model.speedEngineUsed {
+                detail("사용 중인 측정 모델", used.title)
+                Button("측정 결과 초기화", action: model.clearSpeedAnalysis)
+            }
+            if model.canBalanceSpeed {
+                detail("미리보기 속도", "\(model.currentPreviewSpeed.formatted(.number.precision(.fractionLength(2))))×")
+            } else {
+                Text("추적한 피사체의 크기 변화가 충분할 때 속도가 바뀝니다.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.disabled(model.isBusy || !model.hasTimelineSelection)
     }
 
     private var cinematicControls: some View {
@@ -644,7 +722,7 @@ struct EditorView: View {
         VStack(alignment: .leading, spacing: 13) {
             if CinematicTracker.available.count > 1 {
                 Picker("추적 모델", selection: $model.cinematicEngine) {
-                    ForEach(CinematicTracker.available) { Text($0.title).tag($0) }
+                    ForEach(CinematicTracker.available) { Text($0.loadTitle).tag($0) }
                 }
                 .disabled(model.isBusy)
             }
@@ -663,10 +741,7 @@ struct EditorView: View {
                     let actual = edit.plan.transform(at: time, zoomLimit: model.cinematicZoomLimit).zoom
                     detail("현재 확대", Double(actual).formatted(.percent.precision(.fractionLength(0))))
                 }
-                if edit.subject != nil {
-                    Toggle("접근 속도 보정", isOn: $model.cinematicSpeedEnabled)
-                        .disabled(model.isBusy || !model.isCinematicEnabled || model.playbackSubject?.canBalanceApproach != true)
-                }
+                speedControls
             } else {
                 Text("선택한 피사체와 배경 움직임을 분석합니다. 화면은 실제 영상으로 채웁니다.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -676,14 +751,18 @@ struct EditorView: View {
 
     private var cameraControls: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Picker("안정화 분석", selection: $model.prefersBackgroundStabilization) {
+                Text("가벼움 · OpenCV 이동").tag(false)
+                Text("고품질 · OpenCV 배경 특징점").tag(true)
+            }
             if model.cameraMotion != nil {
                 Toggle("일반 영상 안정화", isOn: $model.isCameraStabilizationEnabled)
                 percentageSlider("안정화 강도", value: $model.cameraStrength, range: 0...1)
                     .disabled(!model.isCameraStabilizationEnabled)
-            } else {
-                Button("일반 영상 안정화 분석", systemImage: "waveform.path") { model.analyzeCameraMotion() }
-                    .buttonStyle(.bordered)
             }
+            Button(model.cameraMotion == nil ? "일반 영상 안정화 분석" : "배경 움직임 다시 분석",
+                   systemImage: "waveform.path", action: model.analyzeCameraMotion)
+                .buttonStyle(.bordered)
         }
         .disabled(model.isBusy)
     }

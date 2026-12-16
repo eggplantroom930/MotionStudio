@@ -22,8 +22,9 @@ struct TrimControls: View {
                         .foregroundStyle(.secondary).monospacedDigit()
                 }
                 Spacer(minLength: 4)
-                Button("남길 구간 재생", systemImage: "play", action: model.playKeptRange)
-                    .labelStyle(.iconOnly).disabled(model.cinematicSelectionDraft != nil)
+                Button(model.transportPlaying ? "일시 정지" : "남길 구간 재생",
+                       systemImage: model.transportPlaying ? "pause.fill" : "play.fill", action: model.playKeptRange)
+                    .labelStyle(.iconOnly).disabled(!model.canToggleTransport)
                 Button("자르기 초기화", systemImage: "arrow.counterclockwise", action: model.clearTrim)
                     .labelStyle(.iconOnly).disabled(model.keptFrames == model.editableFrames)
             }

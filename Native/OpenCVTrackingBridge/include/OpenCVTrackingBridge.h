@@ -60,6 +60,9 @@ int32_t ms_cv_tracker_step_pixel_buffer(MSOpenCVTracker *tracker, CVPixelBufferR
                                        MSOpenCVObservation *observation);
 #endif
 const char *ms_cv_version(void);
+// Estimates local derivatives on an irregular timeline. 1 uses Kalman and 2 uses Huber regression.
+int32_t ms_cv_speed_derivatives(const double *times, const double *log_sizes, size_t count,
+                                int32_t method, double *derivatives);
 MSCameraMotion *ms_cv_camera_create(void);
 void ms_cv_camera_destroy(MSCameraMotion *camera);
 // Writes normalized previous-to-current translation. Zero denotes a fresh or unreliable segment.

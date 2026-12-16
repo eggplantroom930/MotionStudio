@@ -51,13 +51,16 @@ struct TrackingPreview {
     private struct SpeedSection {
         let start: CGFloat
         let end: CGFloat
-        let curve: ApproachSpeedCurve
+        let curves: [SpeedAnalysisMode: ApproachSpeedCurve]
     }
 
     private let losses: [Loss]
     private let speedSections: [SpeedSection]
 
     var canBalanceApproach: Bool { !speedSections.isEmpty }
+    func canBalanceApproach(in mode: SpeedAnalysisMode) -> Bool {
+        speedSections.contains { $0.curves[mode] != nil }
+    }
 
     // Build the motion curve once on the async executor, before playback.
     static func prepare(result: TrackingResult, geometry: VideoGeometry) async throws -> Self {
@@ -110,10 +113,19 @@ struct TrackingPreview {
         guard frames.indices.contains(start) else { return }
         let run = try smooth(Array(frames[start...]))
         frames.replaceSubrange(start..., with: run)
-        if let first = run.first, let last = run.last,
-           let curve = ApproachSpeedCurve(samples: run.map { ($0.time, $0.approachSize ?? $0.size) }) {
-            speeds.append(SpeedSection(start: first.time, end: last.time, curve: curve))
+        guard let first = run.first, let last = run.last, last.time - first.time >= 0.5 else { return }
+        // Keep the speed signal independent of frame rate and the heavier motion/outline processing.
+        var scaleSamples = [(first.time, first.approachSize ?? first.size)]
+        for point in run.dropFirst().dropLast() where point.time >= scaleSamples.last!.0 + 0.089 {
+            scaleSamples.append((point.time, point.approachSize ?? point.size))
         }
+        scaleSamples.append((last.time, last.approachSize ?? last.size))
+        var curves: [SpeedAnalysisMode: ApproachSpeedCurve] = [:]
+        for mode in SpeedAnalysisMode.available {
+            try Task.checkCancellation()
+            curves[mode] = ApproachSpeedCurve(samples: scaleSamples, mode: mode)
+        }
+        if !curves.isEmpty { speeds.append(SpeedSection(start: first.time, end: last.time, curves: curves)) }
     }
 
     private static func polygonSize(_ corners: [PixelPoint]) -> CGFloat? {
@@ -124,11 +136,20 @@ struct TrackingPreview {
         return area != 0 && area.isFinite ? sqrt(abs(area) / 2) : nil
     }
 
-    func playbackRate(at time: CMTime, strength: Double) -> Float {
+    func playbackRate(at time: CMTime, strength: Double, mode: SpeedAnalysisMode = .light) -> Float {
         guard time.isNumeric else { return 1 }
         let elapsed = CGFloat(CMTimeSubtract(time, startTime).seconds)
         guard let section = speedSections.first(where: { $0.start <= elapsed && elapsed <= $0.end }) else { return 1 }
-        return section.curve.rate(at: elapsed, strength: strength)
+        return section.curves[mode]?.rate(at: elapsed, strength: strength) ?? 1
+    }
+
+    func measuredDisplacement(from start: CMTime, to end: CMTime) -> CGVector? {
+        guard start.isNumeric, end.isNumeric, start >= startTime, end <= lastTime, !keyframes.isEmpty else { return nil }
+        let a = CGFloat(CMTimeSubtract(start, startTime).seconds)
+        let b = CGFloat(CMTimeSubtract(end, startTime).seconds)
+        guard loss(at: a) == nil, loss(at: b) == nil else { return nil }
+        let first = position(at: a).measuredCenter, last = position(at: b).measuredCenter
+        return CGVector(dx: last.x - first.x, dy: last.y - first.y)
     }
 
     func subjectAnchor(at time: CMTime, sourcePoint: CGPoint) -> CGPoint? {
