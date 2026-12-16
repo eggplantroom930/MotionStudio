@@ -5,8 +5,7 @@ import argparse
 from itertools import combinations
 import json
 from pathlib import Path
-import subprocess
-
+import av
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
@@ -37,9 +36,9 @@ def main():
     parser.add_argument("model", type=Path)
     parser.add_argument("video", type=Path)
     args = parser.parse_args()
-    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(args.video), "-frames:v", "25",
-                                   "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
-    video = np.frombuffer(raw, dtype=np.uint8).reshape(25, 208, 320, 3)
+    with av.open(str(args.video)) as fixture:
+        video = np.stack([frame.to_ndarray(format="rgb24") for frame in fixture.decode(video=0)][:25])
+    assert video.shape == (25, 208, 320, 3)
     source = np.array([[76 + 92*x, 50 + 76*y] for y in (0.22, 0.5, 0.78) for x in (0.22, 0.5, 0.78)])
     config = ort.SessionOptions()
     config.intra_op_num_threads = 2

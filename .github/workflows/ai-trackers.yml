@@ -132,7 +132,7 @@ jobs:
       - name: Evaluate rotating and growing subjects with the iPad fixture
         run: |
           set -euo pipefail
-          python -m pip install 'onnxruntime==1.22.0' 'numpy==1.26.4' 'pillow==11.2.1'
+          python -m pip install 'onnxruntime==1.22.0' 'numpy==1.26.4' 'pillow==11.2.1' 'av==14.4.0'
           python scripts/ai/check-cotracker-motion.py build/ai-models/cotracker3-32.onnx \
             MotionStudioTests/Fixtures/opencv-motion.mp4 | tee build/ai-models/cotracker3-32-motion.jsonl
       - uses: actions/upload-artifact@v4
