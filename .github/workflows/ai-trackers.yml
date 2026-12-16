@@ -129,6 +129,12 @@ jobs:
             --weights "$RUNNER_TEMP/cotracker.pth" --out build/ai-models
       - name: Publish validation results
         run: cat build/ai-models/cotracker3-32.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Evaluate rotating and growing subjects with the iPad fixture
+        run: |
+          set -euo pipefail
+          python -m pip install 'onnxruntime==1.22.0' 'numpy==1.26.4' 'pillow==11.2.1'
+          python scripts/ai/check-cotracker-motion.py build/ai-models/cotracker3-32.onnx \
+            MotionStudioTests/Fixtures/opencv-motion.mp4 | tee build/ai-models/cotracker3-32-motion.jsonl
       - uses: actions/upload-artifact@v4
         with:
           name: tracker-cotracker3-32

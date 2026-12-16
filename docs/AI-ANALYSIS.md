@@ -2,6 +2,8 @@
 
 ## 실행과 설치
 
+[경량판 설치 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49792472581/artifacts/16996631344) · [전체 모델판 설치 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49794064374/artifacts/16998276734)
+
 1. [GitHub Actions](https://github.com/eggplantroom930/MotionStudio/actions/workflows/ipados.yml)의 `MotionStudio-Install` ZIP을 풀고 SideStore의 **My Apps → +**에서 `MotionStudio.ipa`를 선택한다.
 2. 기본 IPA에서 RAFT를 사용하려면 **AI 모델 관리 → RAFT Small 또는 RAFT Large → 검증된 ONNX 가져오기**에서 MotionStudio 배포본의 대응 파일을 선택한다. 앱에서 크기와 SHA-256을 모두 확인한다. 테스트용 통합 IPA는 `with_flow_ai`로 만들 수 있다.
 3. 영상에서 피사체를 지정하고 **시네마틱 → 분석 품질**을 선택한다. **Custom**에서는 추적 모델과 추가 실행 순서를 지정한다. **속도 보정 → 피사체 측정 모델**에서도 RAFT를 별도로 선택할 수 있다. 속도 보정에는 기존 OpenCV Kalman, Huber와 크기 기울기 알고리즘이 적용된다.
