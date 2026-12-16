@@ -1,5 +1,6 @@
 import CoreVideo
 import CoreGraphics
+import Foundation
 import Vision
 
 enum TrackingMode: String, CaseIterable, Codable, Identifiable {
@@ -7,6 +8,8 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
     case opticalFlowFast
     case opticalFlowAccurate
     case opticalFlowPlanar
+    case opticalFlowSpatial
+    case opticalFlowXFeat
 
     var id: Self { self }
 
@@ -16,14 +19,34 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
         case .opticalFlowFast: "OpenCV 고속"
         case .opticalFlowAccurate: "OpenCV 고정밀 다중점"
         case .opticalFlowPlanar: "OpenCV 평면"
+        case .opticalFlowSpatial: "OpenCV 입체 물체 · 자세 변화"
+        case .opticalFlowXFeat: "입체 물체 · XFeat 복귀 모델"
         }
+    }
+
+    var loadTitle: String {
+        let tier: String
+        switch self {
+        case .vision, .opticalFlowFast: tier = "가벼움"
+        case .opticalFlowAccurate, .opticalFlowPlanar: tier = "균형"
+        case .opticalFlowSpatial, .opticalFlowXFeat: tier = "보통"
+        }
+        return "\(title) · \(tier)"
     }
 
     static var available: [Self] {
         #if MOTIONSTUDIO_OPENCV
-        allCases
+        allCases.filter { $0 != .opticalFlowXFeat || xfeatURL != nil }
         #else
         [.vision]
+        #endif
+    }
+
+    static var xfeatURL: URL? {
+        #if MOTIONSTUDIO_AI
+        Bundle.main.url(forResource: "xfeat", withExtension: "onnx")
+        #else
+        nil
         #endif
     }
 
@@ -31,7 +54,7 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .vision: 960
         case .opticalFlowFast: 720
-        case .opticalFlowAccurate, .opticalFlowPlanar: 1440
+        case .opticalFlowAccurate, .opticalFlowPlanar, .opticalFlowSpatial, .opticalFlowXFeat: 1440
         }
     }
 
@@ -39,7 +62,7 @@ enum TrackingMode: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .vision:
             return VisionFrameTracker(region: region)
-        case .opticalFlowFast, .opticalFlowAccurate, .opticalFlowPlanar:
+        case .opticalFlowFast, .opticalFlowAccurate, .opticalFlowPlanar, .opticalFlowSpatial, .opticalFlowXFeat:
             #if MOTIONSTUDIO_OPENCV
             return try OpenCVFrameTracker(mode: self, region: region, geometry: geometry, encodedOutline: encodedOutline)
             #else

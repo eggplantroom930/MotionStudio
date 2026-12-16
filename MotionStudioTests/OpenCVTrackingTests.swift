@@ -8,15 +8,50 @@ final class OpenCVTrackingTests: XCTestCase {
     private let seedRegion = CGRect(x: 76.0 / 320, y: 50.0 / 208, width: 92.0 / 320, height: 76.0 / 208)
 
     #if MOTIONSTUDIO_AI
-    func testBundledCinematicModelsTrackAVFoundationFrames() async throws {
+    func testBundledCoTracker3() async throws { try await checkPointTracker(.coTracker3) }
+    func testBundledStandardTAPIR() async throws { try await checkPointTracker(.tapirStandard) }
+    func testBundledBootsTAPIR() async throws { try await checkPointTracker(.tapir) }
+    func testBundledOnlineBootsTAPIR() async throws { try await checkPointTracker(.tapirOnlineBoots) }
+    func testBundledLongCoTracker3() async throws { try await checkPointTracker(.coTracker3Long, end: 24) }
+    func testBundledRAFTSmall() async throws { try await checkFlowTracker(.raftSmall) }
+    func testBundledRAFTLarge() async throws { try await checkFlowTracker(.raftLarge) }
+
+    private func checkPointTracker(_ engine: CinematicTracker, end: Int = 12) async throws {
+        executionTimeAllowance = 180
+        guard engine.modelURL != nil else { throw XCTSkip("This build did not package \(engine.title).") }
         let clip = try await openFixture("opencv-motion")
         let selection = SubjectSelection(shape: .rectangle, bounds: seedRegion)
-        for engine in [CinematicTracker.coTracker3, .tapir] {
-            let result = try await AIPointTrackingEngine.track(clip: clip, frames: 0...12, selection: selection, engine: engine) { _ in }
-            XCTAssertEqual(result.samples.first?.presentationTime, MediaTimestamp(clip.frames.timestamps[0]), engine.title)
-            XCTAssertGreaterThanOrEqual(result.samples.filter { $0.state == .tracked }.count, 9, engine.title)
-            XCTAssertEqual(result.samples.last?.frameIndex, 12, engine.title)
+        let result = try await AIPointTrackingEngine.track(clip: clip, frames: 0...end, selection: selection,
+                                                           engine: engine, timeLimit: 120) { _ in }
+        XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.prefix(end + 1).map(MediaTimestamp.init))
+        let tracked = result.samples.filter { $0.state == .tracked }.count
+        if engine == .coTracker3Long {
+            XCTAssertGreaterThanOrEqual(tracked, 22, engine.title)
+            let last = try XCTUnwrap(result.samples.last?.bounds?.rect)
+            let expectedX = 122 + Double(end) * 1.35
+            let expectedY = 88 + Double(end) * 0.73
+            XCTAssertLessThan(hypot(last.midX - expectedX, last.midY - expectedY), 2.5)
+        } else {
+            XCTAssertGreaterThanOrEqual(tracked, end * 3 / 4, engine.title)
         }
+    }
+
+    private func checkFlowTracker(_ engine: CinematicTracker) async throws {
+        executionTimeAllowance = 180
+        guard engine.modelURL != nil else { throw XCTSkip("This build did not package \(engine.title).") }
+        let clip = try await openFixture("opencv-motion")
+        let selection = SubjectSelection(shape: .rectangle, bounds: seedRegion)
+        let started = ContinuousClock.now
+        let (result, used) = try await CinematicTracker.analyze(clip: clip, start: 0, end: 4, selection: selection,
+                                                               requested: engine) { _, _ in }
+        XCTAssertEqual(used, engine)
+        XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.prefix(5).map(MediaTimestamp.init))
+        XCTAssertEqual(result.samples.dropFirst().filter { $0.state == .tracked }.count, 4)
+        let seed = try XCTUnwrap(result.samples.first?.bounds?.rect)
+        let last = try XCTUnwrap(result.samples.last?.bounds?.rect)
+        let error = hypot(last.midX - seed.midX - 4 * 1.35, last.midY - seed.midY - 4 * 0.73)
+        XCTAssertLessThan(error, 3.5, engine.title)
+        print("\(used.title) · four decoded frame pairs · \(started.duration(to: .now))")
     }
     #endif
 
@@ -37,7 +72,7 @@ final class OpenCVTrackingTests: XCTestCase {
         XCTAssertEqual(clip.frames.timestamps.count, 26)
         var measurements: [Measurement] = []
 
-        for mode in TrackingMode.allCases {
+        for mode in TrackingMode.available {
             let start = DispatchTime.now()
             let result = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion, mode: mode) { _ in }
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
@@ -86,6 +121,27 @@ final class OpenCVTrackingTests: XCTestCase {
             XCTAssertEqual(lost.state, .lost, mode.title)
             XCTAssertNil(lost.bounds, mode.title)
             XCTAssertEqual(lost.presentationTime, MediaTimestamp(clip.frames.timestamps[13]), mode.title)
+        }
+    }
+
+    func testAutoRecoveryPreservesLostFramesAndRejoinsTheSameTarget() async throws {
+        let clip = try await openFixture("opencv-occlusion")
+        let modes = [TrackingMode.opticalFlowSpatial, .opticalFlowXFeat].filter { TrackingMode.available.contains($0) }
+        for mode in modes {
+            let paused = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion,
+                                                        mode: mode, autoRecover: false) { _ in }
+            XCTAssertEqual(paused.samples.last?.frameIndex, 13, mode.title)
+            XCTAssertEqual(paused.termination, .targetLost, mode.title)
+
+            let recovered = try await TrackingEngine.track(clip: clip, startFrame: 0, displayRegion: seedRegion,
+                                                           mode: mode, autoRecover: true) { _ in }
+            XCTAssertEqual(recovered.termination, .endOfClip, mode.title)
+            XCTAssertEqual(recovered.recoveredCount, 1, mode.title)
+            XCTAssertEqual(recovered.samples.map(\.presentationTime), clip.frames.timestamps.map(MediaTimestamp.init), mode.title)
+            for index in 13...15 { XCTAssertNil(recovered.sample(at: index)?.bounds, mode.title) }
+            let finale = try XCTUnwrap(recovered.sample(at: 25)?.bounds, mode.title).rect
+            XCTAssertEqual(finale.midX, 122 + 25 * 1.35, accuracy: 7, mode.title)
+            XCTAssertEqual(finale.midY, 88 + 25 * 0.73, accuracy: 7, mode.title)
         }
     }
 

@@ -56,7 +56,7 @@ struct StudioHome: View {
         Menu {
             Button("사진 앱에서 영상", systemImage: "film", action: openPhotos)
             Button("파일 앱에서 영상", systemImage: "folder", action: openFiles)
-            Button("사진 번호판 가리기", systemImage: "photo.on.rectangle", action: openPhotoEditor)
+            Button("사진 가림 편집", systemImage: "photo.on.rectangle", action: openPhotoEditor)
         } label: {
             card("새 프로젝트", icon: "plus", prominent: true)
         }

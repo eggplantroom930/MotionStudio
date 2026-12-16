@@ -1,61 +1,127 @@
 import AVFoundation
 
 enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
-    case highest, openCV, coTracker3, tapir
+    case highest, openCVFast, openCV, openCVSpatial, openCVXFeat, coTracker3, tapir, tapirStandard, tapirOnlineBoots
+    case raftSmall, raftLarge
+    case coTracker3Long
     var id: Self { self }
 
     var title: String {
         switch self {
         case .highest: "최고 품질 · 자동"
+        case .openCVFast: "OpenCV 고속 LK"
         case .openCV: "OpenCV 고정밀"
-        case .coTracker3: "CoTracker3"
+        case .openCVSpatial: "OpenCV 입체 물체 · 자세 변화"
+        case .openCVXFeat: "입체 물체 · XFeat 복귀 모델"
+        case .coTracker3: "CoTracker3 Offline · 16프레임 구간"
+        case .coTracker3Long: "CoTracker3 Offline · 32프레임 구간"
         case .tapir: "TAPIR (BootsTAPIR v2)"
+        case .tapirStandard: "표준 TAPIR"
+        case .tapirOnlineBoots: "Online BootsTAPIR · 구간 분석"
+        case .raftSmall: "RAFT Small · 양방향 Optical Flow"
+        case .raftLarge: "RAFT Large · 양방향 Optical Flow"
         }
+    }
+
+    var loadTitle: String {
+        let load: String
+        switch self {
+        case .highest: load = "자동 · 가변"
+        case .openCVFast: load = "1 · 가벼움"
+        case .openCV: load = "2 · 균형"
+        case .openCVSpatial, .openCVXFeat: load = "3 · 보통"
+        case .tapirStandard: load = "4 · 무거움"
+        case .coTracker3, .raftSmall: load = "5 · 고부하"
+        case .tapir, .tapirOnlineBoots, .raftLarge: load = "6 · 매우 무거움"
+        case .coTracker3Long: load = "7 · 긴 시간 문맥"
+        }
+        return "\(title) · \(load)"
     }
 
     var modelName: String? {
         switch self {
         case .coTracker3: "cotracker3"
+        case .coTracker3Long: "cotracker3-32"
         case .tapir: "tapir"
+        case .tapirStandard: "tapir-standard"
+        case .tapirOnlineBoots: "tapir-online-boots"
+        case .raftSmall: "raft-small"
+        case .raftLarge: "raft-large"
         default: nil
         }
     }
 
+    static let pointModels: [Self] = [.coTracker3, .tapir, .tapirStandard, .tapirOnlineBoots, .coTracker3Long]
+    static let flowModels: [Self] = [.raftSmall, .raftLarge]
+    var framesPerWindow: Int { self == .coTracker3Long ? 32 : 16 }
+
     static var available: [Self] {
+        let classical: [Self] = [.highest, .openCVFast, .openCV, .openCVSpatial]
         #if MOTIONSTUDIO_AI
-        return [.highest, .openCV] + [Self.coTracker3, .tapir].filter { $0.modelURL != nil }
+        let recovery: [Self] = TrackingMode.xfeatURL != nil ? [.openCVXFeat] : []
+        return classical + recovery + (pointModels + flowModels).filter { $0.modelURL != nil }
         #else
-        return [.openCV]
+        return classical
         #endif
     }
 
-    var modelURL: URL? { modelName.flatMap { Bundle.main.url(forResource: $0, withExtension: "onnx") } }
+    var modelURL: URL? {
+        guard let modelName else { return nil }
+        return Bundle.main.url(forResource: modelName, withExtension: "onnx") ?? OptionalTrackingModels.installedURL(for: self)
+    }
 
-    static func analyze(clip: VideoClip, start: Int, end: Int, selection: SubjectSelection, requested: Self,
+    static func analyze(clip: VideoClip, start: Int, end: Int, selection: SubjectSelection, requested: Self, autoRecover: Bool = false,
+                        timeLimit: Int? = 90,
                         progress: @MainActor (Self, TrackingProgress) -> Void) async throws -> (TrackingResult, Self) {
         #if MOTIONSTUDIO_AI
         if requested.modelName != nil {
-            return (try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection, engine: requested) {
+            return (try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection,
+                                                         engine: requested, autoRecover: autoRecover, timeLimit: timeLimit) {
                 progress(requested, $0)
             }, requested)
         }
+        #else
+        if requested.modelName != nil { throw TrackingBackendError.unavailable }
         #endif
-        var best = try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection.bounds,
-                                                  displayOutline: selection.trackingOutline, mode: .opticalFlowAccurate, through: end) {
-            progress(.openCV, $0)
+        func classical(_ candidate: Self) async throws -> TrackingResult {
+            let mode: TrackingMode
+            switch candidate {
+            case .openCVFast: mode = .opticalFlowFast
+            case .openCVSpatial: mode = .opticalFlowSpatial
+            case .openCVXFeat: mode = .opticalFlowXFeat
+            default: mode = .opticalFlowAccurate
+            }
+            return try await TrackingEngine.track(clip: clip, startFrame: start, displayRegion: selection.bounds,
+                                                  displayOutline: selection.trackingOutline, mode: mode, through: end,
+                                                  autoRecover: autoRecover) { progress(candidate, $0) }
         }
-        var engine = Self.openCV
+
+        var engine: Self = requested == .highest ? .openCV : requested
+        var best = try await classical(engine)
+        guard requested == .highest, best.termination == .targetLost || isUnstable(best) else { return (best, engine) }
+
+        if TrackingMode.available.contains(.opticalFlowSpatial) {
+            let candidate = try await classical(.openCVSpatial)
+            if improves(candidate, on: best) { best = candidate; engine = .openCVSpatial }
+        }
         #if MOTIONSTUDIO_AI
-        if requested == .highest, best.termination == .targetLost || isUnstable(best) {
-            for candidate in [Self.coTracker3, .tapir] where candidate.modelURL != nil {
+        if autoRecover, TrackingMode.xfeatURL != nil, best.termination == .targetLost {
+            do {
+                let candidate = try await classical(.openCVXFeat)
+                if improves(candidate, on: best) { best = candidate; engine = .openCVXFeat }
+            } catch { try Task.checkCancellation() }
+        }
+        if best.termination == .targetLost || isUnstable(best), end - start < 180 {
+            if let candidate = [Self.tapirStandard, .coTracker3, .tapir].first(where: { $0.modelURL != nil }) {
                 try Task.checkCancellation()
                 do {
                     let alternative = try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection,
-                                                                           engine: candidate) { progress(candidate, $0) }
+                                                                           engine: candidate, autoRecover: autoRecover, timeLimit: timeLimit) {
+                        progress(candidate, $0)
+                    }
                     if improves(alternative, on: best) { best = alternative; engine = candidate }
                 } catch {
                     try Task.checkCancellation()
-                    // Automatic mode still has the validated classical result if a model cannot run.
                 }
             }
         }

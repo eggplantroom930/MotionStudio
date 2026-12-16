@@ -98,6 +98,10 @@ enum VideoPhotoExport {
         var lockStrength: Double = 0
         var zoom: CGFloat = 1
         var speedStrength: Double = 0
+        var speedMode: SpeedAnalysisMode = .light
+        var speedTracking: TrackingPreview?
+        var motionBlur = MotionBlurSettings()
+        var blurCamera: CameraStabilization?
         var edges: StabilizationEdges = .black
         var framing = StabilizationFraming()
         var cameraMotion: CameraStabilization?
@@ -109,6 +113,10 @@ enum VideoPhotoExport {
 
         var viewport: StabilizationViewport {
             .init(zoom: zoom, edges: edges)
+        }
+
+        var blurEffect: MotionBlurEffect {
+            .init(settings: motionBlur, tracking: tracking ?? speedTracking, camera: blurCamera ?? cameraMotion)
         }
     }
 
@@ -129,7 +137,11 @@ enum VideoPhotoExport {
             let source = request.sourceImage
             let index = frames.index(atOrBefore: time)
             let regions = appearance.plates?.masks(at: index) ?? []
-            let masked = PlateRedaction.render(source, regions: regions, cover: appearance.cover)
+            let layers = appearance.plates?.layers(at: index) ?? []
+            let redacted = PlateRedaction.render(source, regions: regions, cover: appearance.cover,
+                                               layers: layers, sourceSize: clip.geometry.displaySize)
+            let masked = appearance.blurEffect.apply(to: redacted, at: time,
+                spacing: MotionBlurEffect.spacing(at: index, in: frames.timestamps))
             if let plan = appearance.cinematicPlan {
                 let transform = plan.transform(at: time, zoomLimit: appearance.cinematicZoomLimit)
                 let result = renderSourceViewport(masked, transform: transform)
@@ -179,7 +191,8 @@ enum VideoPhotoExport {
 
     static func render(
         clip: VideoClip, appearance: Appearance, colorPolicy: ColorPolicy = .original,
-        container: Container = .mov, trim: ClipTrim? = nil, to destination: URL
+        container: Container = .mov, trim: ClipTrim? = nil, to destination: URL,
+        progress: @escaping @MainActor (ExportProgress) -> Void = { _ in }
     ) async throws {
         let inputFormats = try await clip.track.load(.formatDescriptions).map(VideoFormat.init)
         guard let format = inputFormats.first else { throw ExportError.unsupported }
@@ -210,15 +223,12 @@ enum VideoPhotoExport {
         }
         exporter.outputURL = destination
         exporter.outputFileType = container.fileType
-        await withTaskCancellationHandler {
-            await exporter.export()
-        } onCancel: {
-            exporter.cancelExport()
-        }
-        try Task.checkCancellation()
+        try await ExportProgress.run(exporter, stage: .rendering, progress: progress)
         guard exporter.status == .completed else { throw exporter.error ?? ExportError.failed }
         try await verify(destination, against: clip, color: color, retiming: retiming, trim: trim,
                          size: outputSize, cadence: appearance.cadence)
+        try Task.checkCancellation()
+        await progress(.completed)
     }
 
     static func renderViewport(_ image: CIImage, transform: ViewportTransform, edges: StabilizationEdges) -> CIImage {

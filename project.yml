@@ -8,8 +8,8 @@ settings:
     TARGETED_DEVICE_FAMILY: "2"
     SUPPORTS_MACCATALYST: NO
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
-    MARKETING_VERSION: "2.8.0"
-    CURRENT_PROJECT_VERSION: "16"
+    MARKETING_VERSION: "2.12.2"
+    CURRENT_PROJECT_VERSION: "22"
     SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MOTIONSTUDIO_OPENCV"
 targets:
   MotionStudio:
@@ -21,11 +21,16 @@ targets:
       - Native/AITracker
       - path: ThirdParty/OpenCV-LICENSE.txt
         buildPhase: resources
+      - path: ThirdParty/OpenImageModels-LICENSE.txt
+        buildPhase: resources
+      - path: ThirdParty/YuNet-LICENSE.txt
+        buildPhase: resources
       - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.eggplantroom930.motionstudio
+        TARGETED_DEVICE_FAMILY: "2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "IconIndigo IconEmber"
         CLANG_CXX_LANGUAGE_STANDARD: c++17

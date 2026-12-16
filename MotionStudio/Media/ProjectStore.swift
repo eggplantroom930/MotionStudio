@@ -9,11 +9,17 @@ struct ProjectSnapshot: Codable, Equatable {
         var tracking: TrackingResult?
         var masks: PlateTrackResult?
         var cover: PlateCover = .mosaic
+        var privacyAnalysis: PrivacyAnalysis?
         var trackingMode: TrackingMode = .vision
+        var autoRecoverSubject: Bool?
         var lockEnabled = true
         var lockStrength = 1.0
         var speedEnabled = false
         var speedStrength = 1.0
+        var speedMode: SpeedAnalysisMode?
+        var speedEvidence: TrackingResult?
+        var speedEngineUsed: CinematicTracker?
+        var blur: MotionBlurSettings?
         var zoom = 1.0
         var edges: StabilizationEdges = .fill
         var framing: StabilizationFraming?
@@ -37,6 +43,7 @@ struct ProjectSnapshot: Codable, Equatable {
     var activeCutID: UUID?
     var media: [TimelineSource]?
     var primaryMedia: TimelineSource?
+    var playheadGap: MediaTimestamp?
 }
 
 struct RecentProject: Codable, Equatable, Identifiable {
@@ -134,6 +141,10 @@ actor ProjectStore {
         guard let media else { return try previewMedia(id: id) }
         return directory(id).appending(path: "Media", directoryHint: .isDirectory)
             .appending(path: media.id.uuidString, directoryHint: .isDirectory).appending(path: media.fileName)
+    }
+
+    func analysisDirectory(id: UUID) -> URL {
+        directory(id).appendingPathComponent("TrackingAnalysis", isDirectory: true)
     }
 
     func relinkMedia(id: UUID, media: TimelineSource?, replacement: URL) throws {

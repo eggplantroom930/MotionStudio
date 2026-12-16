@@ -11,10 +11,11 @@ struct SpeedRetiming {
     private let segments: [Segment]
 
     static func make(clip: VideoClip, appearance: VideoPhotoExport.Appearance) async throws -> SpeedRetiming? {
-        guard appearance.speedStrength > 0, let preview = appearance.tracking, preview.canBalanceApproach else { return nil }
+        guard appearance.speedStrength > 0, let preview = appearance.speedTracking ?? appearance.tracking,
+              preview.canBalanceApproach(in: appearance.speedMode) else { return nil }
         let duration = try await clip.asset.load(.duration)
         return SpeedRetiming(frames: clip.frames.timestamps, duration: duration) {
-            preview.playbackRate(at: $0, strength: appearance.speedStrength)
+            preview.playbackRate(at: $0, strength: appearance.speedStrength, mode: appearance.speedMode)
         }
     }
 

@@ -1,10 +1,111 @@
 import CoreGraphics
 import CoreImage
 import CoreMedia
+import AVFoundation
 import XCTest
 @testable import MotionStudio
 
 final class PreviewControlTests: XCTestCase {
+    func testTwoFingerPanAfterZoomKeepsTheImageInsideTheViewport() {
+        let original = InspectionViewport(scale: 2, offset: CGPoint(x: -0.5, y: -0.5))
+        let start = CGPoint(x: 0.3, y: 0.7)
+        let shifted = original.transformed(by: 1, from: start, to: CGPoint(x: 0.5, y: 0.4))
+        XCTAssertEqual(shifted.scale, 2)
+        XCTAssertEqual(shifted.offset.x, -0.3, accuracy: 0.00001)
+        XCTAssertEqual(shifted.offset.y, -0.8, accuracy: 0.00001)
+        let fitted = shifted.transformed(by: 0.1, from: start, to: .zero)
+        XCTAssertEqual(fitted, InspectionViewport())
+    }
+
+    func testSpeedCorrectionSupportsRecedingSubjects() throws {
+        let samples: [(CGFloat, CGSize)] = (0...40).map { index in
+            let time = CGFloat(index) / 10
+            let size = exp(-0.09 * time - 0.19 * max(0, time - 2))
+            return (time, CGSize(width: size, height: size))
+        }
+        for mode in SpeedAnalysisMode.available {
+            let curve = try XCTUnwrap(ApproachSpeedCurve(samples: samples, mode: mode))
+            XCTAssertGreaterThan(curve.rate(at: 1, strength: 1), 1.03, mode.title)
+            XCTAssertLessThan(curve.rate(at: 3, strength: 1), 0.97, mode.title)
+        }
+    }
+
+    func testPinchKeepsTheTouchedPointAndReturnsToFit() {
+        let anchor = CGPoint(x: 0.28, y: 0.71)
+        let enlarged = InspectionViewport().magnified(by: 2.5, at: anchor)
+        XCTAssertEqual(enlarged.scale, 2.5)
+        XCTAssertEqual(anchor.x * enlarged.scale + enlarged.offset.x, anchor.x, accuracy: 0.000001)
+        XCTAssertEqual(anchor.y * enlarged.scale + enlarged.offset.y, anchor.y, accuracy: 0.000001)
+        XCTAssertEqual(enlarged.magnified(by: 0.2, at: anchor), InspectionViewport())
+        XCTAssertEqual(enlarged.magnified(by: .infinity, at: anchor), enlarged)
+        XCTAssertEqual(enlarged.magnified(by: 4, at: anchor).scale, 6)
+    }
+
+    func testRecoveredPreviewResumesWithoutDrawingAGuessedSubjectInTheGap() async throws {
+        let metadata = VideoMetadata(fileName: "gap.mov", width: 400, height: 300, displayWidth: 400, displayHeight: 300,
+                                     durationSeconds: 1, nominalFrameRate: 10, codec: "avc1", bitsPerComponent: 8,
+                                     colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil, hasAudio: false)
+        let geometry = try VideoGeometry(encodedSize: CGSize(width: 400, height: 300), preferredTransform: .identity)
+        func timestamp(_ frame: Int) -> CMTime { CMTime(value: Int64(frame), timescale: 10) }
+        let samples = (0...9).map { index -> TrackSample in
+            let hidden = (3...5).contains(index)
+            let box = CGRect(x: 100 + CGFloat(index) * 6, y: 90, width: 70, height: 55)
+            return TrackSample(frameIndex: index, presentationTime: MediaTimestamp(timestamp(index)),
+                               state: hidden ? .lost : (index == 0 ? .seed : .tracked),
+                               bounds: hidden ? nil : PixelRect(box), confidence: hidden ? 0 : 0.9)
+        }
+        let result = TrackingResult(source: metadata, termination: .endOfClip, samples: samples)
+        let preview = try await TrackingPreview.prepare(result: result, geometry: geometry)
+        XCTAssertEqual(result.recoveredCount, 1)
+        XCTAssertNil(preview.frame(at: timestamp(4), strength: 1)?.region)
+        XCTAssertNil(preview.subjectAnchor(at: timestamp(4), sourcePoint: CGPoint(x: 0.4, y: 0.4)))
+        XCTAssertNotNil(preview.frame(at: timestamp(6), strength: 1)?.region)
+        XCTAssertEqual(preview.lastTime, timestamp(9))
+        XCTAssertEqual(result.subset(in: 4...9)?.samples.first?.frameIndex, 6)
+
+        let ended = TrackingResult(source: metadata, termination: .targetLost, samples: Array(samples.prefix(4)))
+        let corrected = TrackingResult(source: metadata, termination: .endOfClip, samples: Array(samples.suffix(4)))
+        let merged = ended.replacingSuffix(with: corrected, timestamps: (0...9).map(timestamp))
+        XCTAssertEqual(merged.samples.map(\.frameIndex), Array(0...9))
+        XCTAssertEqual(Array(merged.samples.prefix(4)), ended.samples)
+        XCTAssertEqual(merged.sample(at: 4)?.state, .lost)
+        XCTAssertEqual(merged.sample(at: 5)?.state, .lost)
+        XCTAssertEqual(merged.sample(at: 6), corrected.samples.first)
+    }
+
+    #if os(iOS)
+    @MainActor
+    func testCutNameAndDeleteCanBeUndoneAndRedone() async throws {
+        let model = EditorModel()
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "moving-subject", withExtension: "mp4"))
+        let imported = await model.importVideo { try await MediaImport.open(fixture) }
+        XCTAssertTrue(imported)
+        model.seek(to: 8)
+        model.splitAtPlayhead()
+        XCTAssertEqual(model.cuts.count, 2)
+        model.renameSelectedCut("두 번째 컷")
+        XCTAssertEqual(model.selectedCutName, "두 번째 컷")
+        model.undoTimelineEdit()
+        try await settleHistory(model)
+        XCTAssertNil(model.selectedCutName)
+        model.redoTimelineEdit()
+        try await settleHistory(model)
+        XCTAssertEqual(model.selectedCutName, "두 번째 컷")
+        model.deleteTimelineCut(ripple: true)
+        XCTAssertEqual(model.cuts.count, 1)
+        model.undoTimelineEdit()
+        try await settleHistory(model)
+        XCTAssertEqual(model.cuts.count, 2)
+        XCTAssertEqual(model.selectedCutName, "두 번째 컷")
+    }
+
+    @MainActor
+    private func settleHistory(_ model: EditorModel) async throws {
+        for _ in 0..<100 where model.isOpeningCut { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(model.isOpeningCut)
+    }
+    #endif
+
     func testAIMotionFitRejectsOutliersAndKeepsRotationAndScale() throws {
         var samples: [AIMotionFit.Match] = []
         for index in 0..<9 {

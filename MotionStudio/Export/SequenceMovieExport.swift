@@ -22,7 +22,7 @@ enum SequenceMovieExport {
     }
 
     static func assemble(_ segments: [Segment], tailGap: CMTime = .zero, container: VideoPhotoExport.Container = .mov,
-                         to destination: URL) async throws {
+                         to destination: URL, progress: @escaping @MainActor (ExportProgress) -> Void = { _ in }) async throws {
         guard !segments.isEmpty else { throw AssemblyError.noVideo }
         let composition = AVMutableComposition()
         guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
@@ -73,10 +73,7 @@ enum SequenceMovieExport {
               exporter.supportedFileTypes.contains(container.fileType) else { throw AssemblyError.incompatible }
         exporter.outputURL = destination
         exporter.outputFileType = container.fileType
-        await withTaskCancellationHandler {
-            await exporter.export()
-        } onCancel: { exporter.cancelExport() }
-        try Task.checkCancellation()
+        try await ExportProgress.run(exporter, stage: .assembling, progress: progress)
         _ = assets.count
         guard exporter.status == .completed else { throw exporter.error ?? AssemblyError.verification }
         let result = AVURLAsset(url: destination, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -96,5 +93,7 @@ enum SequenceMovieExport {
             guard abs(CMTimeSubtract(actual.start, expectedAudio.start).seconds) <= 0.075,
                   abs(CMTimeSubtract(actual.end, expectedAudio.end).seconds) <= 0.075 else { throw AssemblyError.verification }
         }
+        try Task.checkCancellation()
+        await progress(.completed)
     }
 }

@@ -2,13 +2,46 @@ name: Validate tracking models
 
 on:
   workflow_dispatch:
+    inputs:
+      additional_models:
+        description: Validate the additional official TAPIR and SAM 2.1 checkpoints
+        type: boolean
+        default: false
+      verify_sam2:
+        description: Run the SAM 2.1 video reference separately from model conversion
+        type: boolean
+        default: true
+      verify_sam2_onnx:
+        description: Compare an experimental SAM 2.1 video ONNX export
+        type: boolean
+        default: false
+      verify_online_tapir:
+        description: Run the standard Online TAPIR JAX reference
+        type: boolean
+        default: false
+      verify_tapnextpp:
+        description: Run the official TAPNext++ 256 recurrent model on CPU
+        type: boolean
+        default: false
+      only_long_offline:
+        description: Convert only the 32-frame CoTracker3 Offline graph
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      additional_models:
+        type: boolean
+        default: false
+      only_long_offline:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   models:
+    if: ${{ !inputs.additional_models && !inputs.only_long_offline }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -65,3 +98,207 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  long-offline-cotracker:
+    if: ${{ inputs.only_long_offline }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        id: tracker-cache
+        with:
+          path: build/ai-models
+          key: ai-cotracker3-32-82e02e8-2670d4562-${{ hashFiles('scripts/ai/export-trackers.py', 'scripts/ai/requirements.txt') }}
+      - uses: actions/setup-python@v5
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - name: Verify the longer context graph against official CoTracker3 Offline
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/facebookresearch/co-tracker.git "$RUNNER_TEMP/cotracker"
+          git -C "$RUNNER_TEMP/cotracker" checkout --detach 82e02e8029753ad4ef13cf06be7f4fc5facdda4d
+          curl -fLsS --retry 3 https://huggingface.co/facebook/cotracker3/resolve/main/scaled_offline.pth -o "$RUNNER_TEMP/cotracker.pth"
+          printf '%s  %s\n' 2670d4562ed69326dda775a26e54883925cd11b6fc9b24cb7aa9f8078bce7834 \
+            "$RUNNER_TEMP/cotracker.pth" | sha256sum -c -
+          python -m pip install torch==2.7.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r scripts/ai/requirements.txt
+          python scripts/ai/export-trackers.py cotracker3 --frames 32 --upstream "$RUNNER_TEMP/cotracker" \
+            --weights "$RUNNER_TEMP/cotracker.pth" --out build/ai-models
+      - name: Publish validation results
+        run: cat build/ai-models/cotracker3-32.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Evaluate rotating and growing subjects with the iPad fixture
+        run: |
+          set -euo pipefail
+          python -m pip install 'onnxruntime==1.22.0' 'numpy==1.26.4' 'pillow==11.2.1' 'opencv-python-headless==4.11.0.86'
+          python scripts/ai/check-cotracker-motion.py build/ai-models/cotracker3-32.onnx \
+            MotionStudioTests/Fixtures/opencv-motion.mp4 | tee build/ai-models/cotracker3-32-motion.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracker-cotracker3-32
+          path: build/ai-models/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  additional-tapir:
+    if: ${{ inputs.additional_models }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: tapir-standard
+            checkpoint: https://storage.googleapis.com/dm-tapnet/tapir_checkpoint_panning.pt
+            hash: 628611c656b3bd65d4a70fbf5526b62afe82d1b085ce6044685287fb78509daa
+          - engine: tapir-online-boots
+            checkpoint: https://storage.googleapis.com/dm-tapnet/bootstap/causal_bootstapir_checkpoint.pt
+            hash: 87c1e752cf5ce56e3e2f7da460aeb4d40fc826d04ef2939bade86a5c7495377f
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        id: tracker-cache
+        with:
+          path: build/ai-models
+          key: extra-ai-${{ matrix.engine }}-ceedd60-${{ matrix.hash }}-${{ hashFiles('scripts/ai/export-trackers.py', 'scripts/ai/requirements.txt') }}
+      - uses: actions/setup-python@v5
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - name: Convert and validate the official PyTorch checkpoint
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
+        env:
+          ENGINE: ${{ matrix.engine }}
+          CHECKPOINT: ${{ matrix.checkpoint }}
+          CHECKPOINT_HASH: ${{ matrix.hash }}
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/google-deepmind/tapnet.git "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
+          curl -fLsS --retry 3 "$CHECKPOINT" -o "$RUNNER_TEMP/checkpoint"
+          printf '%s  %s\n' "$CHECKPOINT_HASH" "$RUNNER_TEMP/checkpoint" | sha256sum -c -
+          python -m pip install torch==2.7.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r scripts/ai/requirements.txt
+          python scripts/ai/export-trackers.py "$ENGINE" --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/checkpoint" --out build/ai-models
+      - name: Publish the validation results
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: cat "build/ai-models/$ENGINE.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracker-${{ matrix.engine }}
+          path: build/ai-models/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  sam2-video-reference:
+    if: ${{ inputs.additional_models && inputs.verify_sam2 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify SAM 2.1 Tiny video propagation on CPU
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/facebookresearch/sam2.git "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach 2b90b9f5ceec907a1c18123530e92e794ad901a4
+          curl -fLsS --retry 3 https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt \
+            -o "$RUNNER_TEMP/sam2.1_hiera_tiny.pt"
+          printf '%s  %s\n' 7402e0d864fa82708a20fbd15bc84245c2f26dff0eb43a4b5b93452deb34be69 \
+            "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" | sha256sum -c -
+          python -m pip install torch==2.7.1+cpu torchvision==0.22.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'numpy==1.26.4' 'pillow==11.2.1' 'hydra-core==1.3.2' 'iopath==0.1.10' 'tqdm==4.67.1'
+          mkdir -p build
+          python scripts/ai/verify-sam2-video.py --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" | tee build/sam2-video-reference.json
+      - name: Validate the experimental ONNX video graphs on CPU
+        if: inputs.verify_sam2_onnx
+        env:
+          OMP_NUM_THREADS: '4'
+          MKL_NUM_THREADS: '4'
+        run: |
+          set -euo pipefail
+          exporter="$RUNNER_TEMP/sam2-onnx"
+          git clone --filter=blob:none https://github.com/dxlcnm/segment-anything-2-real-time-onnx.git "$exporter"
+          git -C "$exporter" checkout --detach ebe6e9eae13c70ecfd7d5bd401d4e9491447302d
+          cp "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" "$exporter/checkpoints/sam2.1_hiera_tiny.pt"
+          python -m pip install 'onnx==1.18.0' 'onnxruntime==1.22.0' 'onnxsim==0.4.36' \
+            'opencv-python-headless==4.11.0.86' 'loguru==0.7.3'
+          (cd "$exporter" && python export_sam2_camera.py)
+          python scripts/ai/verify-sam2-video.py --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/sam2.1_hiera_tiny.pt" --onnx-directory "$exporter/output_models" \
+            | tee build/sam2-video-onnx.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sam2-video-reference
+          path: build/sam2-video*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  online-tapir-reference:
+    if: ${{ inputs.verify_online_tapir }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the official causal JAX checkpoint
+        env:
+          JAX_PLATFORMS: cpu
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/google-deepmind/tapnet.git "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
+          curl -fLsS --retry 3 https://storage.googleapis.com/dm-tapnet/causal_tapir_checkpoint.npy \
+            -o "$RUNNER_TEMP/causal_tapir_checkpoint.npy"
+          python -m pip install 'jax[cpu]==0.4.38' 'dm-haiku==0.0.13' 'numpy==1.26.4' \
+            'chex==0.1.87' 'optax==0.2.4' 'einshape==1.0' 'einops==0.8.1' 'dm-tree==0.1.9'
+          mkdir -p build
+          python scripts/ai/verify-online-tapir.py --upstream "$RUNNER_TEMP/upstream" \
+            --weights "$RUNNER_TEMP/causal_tapir_checkpoint.npy" | tee build/online-tapir-reference.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: online-tapir-reference
+          path: build/online-tapir-reference.json
+          if-no-files-found: error
+          retention-days: 7
+
+  tapnextpp-reference:
+    if: ${{ inputs.verify_tapnextpp }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run upstream recurrent inference with official weights
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/google-deepmind/tapnet.git "$RUNNER_TEMP/tapnet"
+          git -C "$RUNNER_TEMP/tapnet" checkout --detach ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
+          curl -fLsS --retry 3 https://storage.googleapis.com/dm-tapnet/tapnextpp/tapnextpp_ckpt.pt -o "$RUNNER_TEMP/tapnextpp_ckpt.pt"
+          printf '%s  %s\n' cb96a43444ccb4fbdb25d800b88c7ba196179a526e78f01b021a16b1c1eff6da \
+            "$RUNNER_TEMP/tapnextpp_ckpt.pt" | sha256sum -c -
+          python -m pip install torch==2.7.1+cpu torchvision==0.22.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==1.26.4 einops==0.8.1
+          mkdir -p build
+          python scripts/ai/verify-tapnextpp.py --upstream "$RUNNER_TEMP/tapnet" \
+            --weights "$RUNNER_TEMP/tapnextpp_ckpt.pt" | tee build/tapnextpp-reference.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tapnextpp-reference
+          path: build/tapnextpp-reference.json
+          if-no-files-found: error
+          retention-days: 14

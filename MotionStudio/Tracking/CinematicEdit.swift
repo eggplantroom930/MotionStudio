@@ -10,6 +10,7 @@ struct CinematicEdit: Codable, Equatable {
     let subject: TrackingResult?
     let manualTarget: Target?
     var trackerUsed: CinematicTracker?
+    var analysisReport: TrackingAnalysisPipeline.Report?
 
     private enum AnalysisError: LocalizedError {
         case subjectLost
@@ -25,7 +26,9 @@ struct CinematicEdit: Codable, Equatable {
 
     static func analyze(clip: VideoClip, startFrame: Int, selection: SubjectSelection?, preview: CGImage?, requireSubject: Bool = false,
                         framing: StabilizationFraming, frames frameRange: ClosedRange<Int>? = nil,
-                        engine: CinematicTracker = .openCV,
+                        engine: CinematicTracker = .openCV, autoRecover: Bool = false,
+                        pipeline: TrackingAnalysisPipeline? = nil,
+                        checkpointSource: (directory: URL, source: URL)? = nil,
                         engineProgress: @MainActor (CinematicTracker) -> Void = { _ in },
                         progress: @MainActor (Stage, TrackingProgress) -> Void) async throws -> (Self, TrackingPreview?) {
         let frames = frameRange ?? 0...(clip.frames.timestamps.count - 1)
@@ -34,6 +37,7 @@ struct CinematicEdit: Codable, Equatable {
         var subject: TrackingResult?
         var motion: TrackingPreview?
         var actualEngine: CinematicTracker?
+        var analysisReport: TrackingAnalysisPipeline.Report?
 
         await progress(.subject, TrackingProgress(processed: 0, total: max(1, available)))
         var target = selection
@@ -42,10 +46,27 @@ struct CinematicEdit: Codable, Equatable {
         }
         try Task.checkCancellation()
         if let target, available > 1 {
-            let (tracked, used) = try await CinematicTracker.analyze(clip: clip, start: startFrame, end: frames.upperBound,
-                                                                    selection: target, requested: engine) { backend, value in
-                engineProgress(backend)
-                progress(.subject, value)
+            let tracked: TrackingResult
+            let used: CinematicTracker
+            if let pipeline {
+                let checkpoint = try checkpointSource.map {
+                    try TrackingAnalysisCheckpoint(directory: $0.directory, source: $0.source,
+                        metadata: clip.metadata, selection: target, frames: startFrame...frames.upperBound, recover: autoRecover)
+                }
+                let (combined, selected, report) = try await pipeline.analyze(clip: clip, frames: startFrame...frames.upperBound,
+                    selection: target, autoRecover: autoRecover, checkpoint: checkpoint) { backend, value in
+                    engineProgress(backend)
+                    progress(.subject, value)
+                }
+                tracked = combined
+                used = selected
+                analysisReport = report
+            } else {
+                (tracked, used) = try await CinematicTracker.analyze(clip: clip, start: startFrame, end: frames.upperBound,
+                                                                    selection: target, requested: engine, autoRecover: autoRecover) { backend, value in
+                    engineProgress(backend)
+                    progress(.subject, value)
+                }
             }
             let minimum = min(8, max(1, available / 4))
             if tracked.samples.filter({ $0.state == .tracked }).count >= minimum {
@@ -54,7 +75,7 @@ struct CinematicEdit: Codable, Equatable {
                 motion = try await TrackingPreview.prepare(result: tracked, geometry: clip.geometry)
             }
         }
-        if requireSubject, subject == nil { throw AnalysisError.subjectLost }
+        if (requireSubject || pipeline != nil), subject == nil { throw AnalysisError.subjectLost }
 
         await progress(.background, TrackingProgress(processed: 0, total: frames.count))
         let camera = try await CameraStabilization.analyze(clip: clip, useBackgroundFeatures: true, excluding: subject, frames: frames) {
@@ -63,6 +84,7 @@ struct CinematicEdit: Codable, Equatable {
         await progress(.framing, TrackingProgress(processed: 0, total: frames.count))
         let plan = try CinematicPlan.make(clip: clip, tracking: motion, camera: camera, framing: framing)
         let manualTarget = requireSubject ? selection.map { Target(frameIndex: startFrame, selection: $0) } : nil
-        return (CinematicEdit(plan: plan, subject: subject, manualTarget: manualTarget, trackerUsed: actualEngine), motion)
+        return (CinematicEdit(plan: plan, subject: subject, manualTarget: manualTarget,
+                              trackerUsed: actualEngine, analysisReport: analysisReport), motion)
     }
 }

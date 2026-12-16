@@ -1,0 +1,46 @@
+name: Validate RAFT optical flow models
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - model: raft-small
+            checkpoint: raft_small_C_T_V1-ad48884c.pth
+            weights_sha: ad48884c32d22ae349be1651e23f0c11c69b9008fd7bfdc64ad9ed17dfe7e726
+          - model: raft-large
+            checkpoint: raft_large_C_T_SKHT_V2-ff5fadd5.pth
+            weights_sha: ff5fadd56d26b40647388883af1547351ea17868b765c05b27231e72dd16a322
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Convert official checkpoint and compare Torch and ONNX predictions
+        env:
+          MODEL: ${{ matrix.model }}
+          CHECKPOINT: ${{ matrix.checkpoint }}
+          WEIGHTS_SHA: ${{ matrix.weights_sha }}
+        run: |
+          set -euo pipefail
+          python -m pip install torch==2.7.1+cpu torchvision==0.22.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==1.26.4 onnx==1.18.0 onnxruntime==1.22.0 pillow==11.2.1
+          curl -fsSL --retry 3 "https://download.pytorch.org/models/$CHECKPOINT" -o "$RUNNER_TEMP/$CHECKPOINT"
+          printf '%s  %s\n' "$WEIGHTS_SHA" "$RUNNER_TEMP/$CHECKPOINT" | sha256sum -c -
+          python scripts/ai/export-raft.py "$MODEL" --weights "$RUNNER_TEMP/$CHECKPOINT" --out build/ai-models
+          cat "build/ai-models/$MODEL.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracker-${{ matrix.model }}
+          path: build/ai-models/
+          if-no-files-found: error
+          retention-days: 14

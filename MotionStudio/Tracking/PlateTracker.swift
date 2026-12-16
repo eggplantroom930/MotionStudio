@@ -2,25 +2,6 @@ import AVFoundation
 import CoreImage
 import Vision
 
-struct PlateTrackResult: Codable, Equatable {
-    let regions: [[CGRect]]
-
-    var hasDetections: Bool { regions.contains { !$0.isEmpty } }
-
-    func masks(at index: Int) -> [CGRect] {
-        regions.indices.contains(index) ? regions[index] : []
-    }
-
-    func adding(_ result: TrackingResult, geometry: VideoGeometry) -> Self {
-        var merged = regions
-        for sample in result.samples {
-            guard merged.indices.contains(sample.frameIndex), let bounds = sample.bounds else { continue }
-            merged[sample.frameIndex].append(geometry.displayRect(fromSourcePixels: bounds.rect))
-        }
-        return Self(regions: merged)
-    }
-}
-
 enum PlateTracker {
     private final class Track {
         let handler = VNSequenceRequestHandler()

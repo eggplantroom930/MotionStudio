@@ -1,4 +1,7 @@
 #include "OpenCVTrackingBridge.h"
+#if defined(MS_AI_ONNX)
+#include "../AITracker/AITracker.h"
+#endif
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/features2d.hpp>
@@ -6,10 +9,68 @@
 #include <opencv2/video/tracking.hpp>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <set>
 #include <utility>
 #include <vector>
+
+int32_t ms_cv_speed_derivatives(const double *times, const double *values, size_t count,
+                                int32_t method, double *slopes) {
+    if (!times || !values || !slopes || count < 4 || (method != 1 && method != 2)) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!std::isfinite(times[i]) || !std::isfinite(values[i]) || (i > 0 && times[i] <= times[i - 1])) return 0;
+    }
+    try {
+        if (method == 1) {
+            cv::KalmanFilter filter(2, 1, 0, CV_64F);
+            filter.measurementMatrix.at<double>(0, 0) = 1;
+            filter.measurementNoiseCov.at<double>(0, 0) = 0.00035;
+            cv::Mat measurement(1, 1, CV_64F);
+            const auto run = [&](bool backward) {
+                const size_t start = backward ? count - 1 : 0;
+                filter.statePost.at<double>(0) = values[start];
+                filter.statePost.at<double>(1) = 0;
+                cv::setIdentity(filter.errorCovPost, cv::Scalar(0.04));
+                for (size_t step = 0; step < count; ++step) {
+                    const size_t i = backward ? count - 1 - step : step;
+                    if (step > 0) {
+                        const double dt = times[i] - times[backward ? i + 1 : i - 1];
+                        filter.transitionMatrix.at<double>(0, 1) = dt;
+                        cv::setIdentity(filter.processNoiseCov, cv::Scalar(0.003 * std::abs(dt)));
+                        filter.predict();
+                        measurement.at<double>(0) = values[i];
+                        filter.correct(measurement);
+                    }
+                    const double velocity = filter.statePost.at<double>(1);
+                    slopes[i] = backward ? 0.5 * (slopes[i] + velocity) : velocity;
+                }
+            };
+            run(false);
+            run(true);
+        } else {
+            size_t left = 0, right = 0;
+            std::vector<cv::Point2f> samples;
+            samples.reserve(43);
+            for (size_t i = 0; i < count; ++i) {
+                while (left < i && times[left] < times[i] - 0.55) ++left;
+                while (right + 1 < count && times[right + 1] <= times[i] + 0.55) ++right;
+                const size_t start = left == right && left > 0 ? left - 1 : left;
+                const size_t end = left == right && right + 1 < count ? right + 1 : right;
+                const size_t stride = std::max<size_t>(1, (end - start + 41) / 42);
+                samples.clear();
+                for (size_t j = start; j < end; j += stride) {
+                    samples.emplace_back(times[j] - times[i], values[j] - values[i]);
+                }
+                samples.emplace_back(times[end] - times[i], values[end] - values[i]);
+                cv::Vec4f fit;
+                cv::fitLine(samples, fit, cv::DIST_HUBER, 0.014, 0.001, 0.001);
+                slopes[i] = std::abs(fit[0]) > 0.05 ? fit[1] / fit[0] : 0;
+            }
+        }
+        return 1;
+    } catch (const cv::Exception &) { return 0; }
+}
 
 namespace {
 struct Settings {
@@ -19,11 +80,17 @@ struct Settings {
     float backtrackLimit;
     bool planar;
     bool recover;
+    bool spatial = false;
 };
 
 struct Match {
     cv::Point2f anchor;
     cv::Point2f position;
+};
+
+struct Appearance {
+    std::vector<cv::Point2f> anchors;
+    cv::Mat descriptors;
 };
 
 cv::Rect2f boundsOf(const std::vector<cv::Point2f>& points) {
@@ -59,8 +126,15 @@ struct MSOpenCVTracker {
     cv::Mat previous;
     cv::Mat transform;
     cv::Ptr<cv::ORB> orb;
-    cv::Mat referenceDescriptors;
-    std::vector<cv::KeyPoint> referenceKeys;
+#if defined(MS_AI_ONNX)
+    std::unique_ptr<MSXFeat, decltype(&ms_xfeat_close)> xfeat{nullptr, ms_xfeat_close};
+#endif
+    Appearance initialAppearance;
+    Appearance recentAppearance;
+    bool lost = false;
+    int stableFrames = 0;
+    int spatialStep = 0;
+    double initialArea = 0;
     std::vector<cv::Point2f> anchorCorners;
     std::vector<cv::Point2f> corners;
     std::vector<cv::Point2f> normalizedSelectionMask;
@@ -101,11 +175,17 @@ struct MSOpenCVTracker {
             anchorMask.emplace_back(point.x * gray.cols, point.y * gray.rows);
         }
         activeMask = anchorMask;
+        initialArea = cv::contourArea(maskedArea());
         transform = cv::Mat::eye(3, 3, CV_64F);
         replenish(gray);
         if (settings.recover) {
-            orb = cv::ORB::create(500, 1.2f, 8, 12, 0, 2, cv::ORB::HARRIS_SCORE, 23, 10);
-            orb->detectAndCompute(gray, regionMask(gray.size(), maskedArea()), referenceKeys, referenceDescriptors);
+            if (!neuralAppearance()) {
+                orb = cv::ORB::create(500, 1.2f, 8, 12, 0, 2, cv::ORB::HARRIS_SCORE, 23, 10);
+                if (settings.spatial) {
+                    orb = cv::ORB::create(1100, 1.2f, 8, 9, 0, 2, cv::ORB::HARRIS_SCORE, 23, 9);
+                }
+            }
+            initialAppearance = appearance(gray);
         }
         previous = gray;
         return static_cast<int>(support.size()) >= settings.minimumInliers;
@@ -142,23 +222,203 @@ struct MSOpenCVTracker {
         return matches;
     }
 
-    std::vector<Match> recoverMatches(const cv::Mat& gray) const {
-        if (referenceDescriptors.empty()) return {};
-        std::vector<cv::KeyPoint> keys;
-        cv::Mat descriptors;
-        orb->detectAndCompute(gray, cv::noArray(), keys, descriptors);
-        if (descriptors.rows < 2) return {};
-        std::vector<std::vector<cv::DMatch>> candidates;
-        cv::BFMatcher(cv::NORM_HAMMING).knnMatch(referenceDescriptors, descriptors, candidates, 2);
+    bool neuralAppearance() const {
+#if defined(MS_AI_ONNX)
+        return xfeat != nullptr;
+#else
+        return false;
+#endif
+    }
 
+    Appearance detectAppearance(const cv::Mat& gray, const cv::Mat& mask = {}) const {
+        Appearance result;
+#if defined(MS_AI_ONNX)
+        if (xfeat) {
+            constexpr int edge = 384;
+            const double scale = static_cast<double>(edge) / std::max(gray.cols, gray.rows);
+            const cv::Size resized(std::max(1, cvRound(gray.cols * scale)), std::max(1, cvRound(gray.rows * scale)));
+            const cv::Rect inset((edge - resized.width) / 2, (edge - resized.height) / 2, resized.width, resized.height);
+            cv::Mat image(edge, edge, CV_32F, cv::Scalar(114));
+            cv::Mat raster;
+            cv::resize(gray, raster, resized, 0, 0, scale < 1 ? cv::INTER_AREA : cv::INTER_LINEAR);
+            raster.convertTo(image(inset), CV_32F);
+            std::vector<MSXFeatPoint> features(1024);
+            const auto count = ms_xfeat_run(xfeat.get(), image.ptr<float>(), features.data(), features.size());
+            if (count < 0) return result;
+            const auto sx = static_cast<float>(gray.cols) / resized.width;
+            const auto sy = static_cast<float>(gray.rows) / resized.height;
+            for (int index = 0; index < count; ++index) {
+                const auto &feature = features[index];
+                const cv::Point2f point((feature.x - inset.x + 0.5f) * sx - 0.5f, (feature.y - inset.y + 0.5f) * sy - 0.5f);
+                if (!contains(gray.size(), point)) continue;
+                if (!mask.empty() && !mask.at<uint8_t>(static_cast<int>(point.y), static_cast<int>(point.x))) continue;
+                result.anchors.push_back(point);
+                result.descriptors.push_back(cv::Mat(1, 64, CV_32F, features[index].descriptor));
+            }
+            return result;
+        }
+#endif
+        std::vector<cv::KeyPoint> keys;
+        orb->detectAndCompute(gray, mask, keys, result.descriptors);
+        cv::KeyPoint::convert(keys, result.anchors);
+        return result;
+    }
+
+    Appearance appearance(const cv::Mat& gray) const {
+        auto reference = detectAppearance(gray, regionMask(gray.size(), maskedArea()));
+        if (!reference.anchors.empty()) {
+            std::vector<cv::Point2f> anchors;
+            cv::perspectiveTransform(reference.anchors, anchors, transform.inv());
+            reference.anchors = std::move(anchors);
+        }
+        return reference;
+    }
+
+    std::vector<Match> matchAppearance(const Appearance& reference, const Appearance& candidate) const {
+        if (reference.descriptors.empty() || candidate.descriptors.rows < 2) return {};
+        std::vector<std::vector<cv::DMatch>> candidates;
+        cv::BFMatcher matcher(neuralAppearance() ? cv::NORM_L2 : cv::NORM_HAMMING);
+        matcher.knnMatch(reference.descriptors, candidate.descriptors, candidates, 2);
+        std::vector<cv::DMatch> reverse;
+        if (settings.spatial || lost) matcher.match(candidate.descriptors, reference.descriptors, reverse);
+
+        const auto ratio = neuralAppearance() ? 0.88f : 0.72f;
         std::vector<Match> matches;
         std::set<int> used;
         for (const auto& pair : candidates) {
-            if (pair.size() == 2 && pair[0].distance < 0.72f * pair[1].distance && used.insert(pair[0].trainIdx).second) {
-                matches.push_back({referenceKeys[pair[0].queryIdx].pt, keys[pair[0].trainIdx].pt});
+            if (pair.size() != 2 || pair[0].distance >= ratio * pair[1].distance) continue;
+            const auto& first = pair[0];
+            if (!reverse.empty() && reverse[first.trainIdx].trainIdx != first.queryIdx) continue;
+            if (used.insert(first.trainIdx).second) {
+                matches.push_back({reference.anchors[first.queryIdx], candidate.anchors[first.trainIdx]});
             }
         }
         return matches;
+    }
+
+    bool recover(const cv::Mat& gray, MSOpenCVObservation& output) {
+        const auto candidate = detectAppearance(gray);
+        if (settings.spatial && solve(matchAppearance(recentAppearance, candidate), gray.size(), true, output)) {
+            return true;
+        }
+        return solve(matchAppearance(initialAppearance, candidate), gray.size(), true, output);
+    }
+
+    bool refineSpatialBounds(const cv::Mat& color, MSOpenCVObservation& output) {
+        // A turning object's current silhouette can move away from features on
+        // a single visible face. Refine inside a small, motion-proposed window.
+        // Explicit user outlines still follow the points they selected.
+        if (!activeMask.empty() || (++spatialStep % 4 != 0 && !output.reacquired)) return false;
+        const auto box = boundsOf(corners);
+        if (box.width < 16 || box.height < 16) return false;
+        const auto paddingX = box.width * 0.38f;
+        const auto paddingY = box.height * 0.25f;
+        const cv::Rect searchArea = cv::Rect(cv::Point(cvFloor(box.x - paddingX), cvFloor(box.y - paddingY)),
+                                            cv::Point(cvCeil(box.br().x + paddingX), cvCeil(box.br().y + paddingY)))
+                                   & cv::Rect(0, 0, color.cols, color.rows);
+        if (searchArea.width < 20 || searchArea.height < 20) return false;
+        const float scale = std::min(1.0f, 192.0f / std::max(searchArea.width, searchArea.height));
+        cv::Mat crop, bgr;
+        cv::resize(color(searchArea), crop, cv::Size(), scale, scale, cv::INTER_AREA);
+        cv::cvtColor(crop, bgr, cv::COLOR_BGRA2BGR);
+        cv::Mat labels(bgr.size(), CV_8U, cv::Scalar(cv::GC_PR_BGD));
+
+        std::vector<cv::Point> polygon;
+        for (const auto& point : corners) {
+            polygon.emplace_back(cvRound((point.x - searchArea.x) * scale), cvRound((point.y - searchArea.y) * scale));
+        }
+        cv::fillConvexPoly(labels, polygon, cv::Scalar(cv::GC_PR_FGD));
+        const cv::Rect frame(0, 0, bgr.cols, bgr.rows);
+        cv::rectangle(labels, frame, cv::Scalar(cv::GC_BGD), 1);
+
+        std::vector<cv::Point> seeds;
+        for (const auto& point : support) {
+            cv::Point local(cvRound((point.position.x - searchArea.x) * scale), cvRound((point.position.y - searchArea.y) * scale));
+            // LK corners at the old box boundary can belong to the background.
+            if (local.x > 1 && local.y > 1 && local.x + 2 < bgr.cols && local.y + 2 < bgr.rows &&
+                cv::pointPolygonTest(polygon, local, true) >= 4 * scale) {
+                labels.at<uint8_t>(local) = cv::GC_FGD;
+                seeds.push_back(local);
+            }
+        }
+        if (seeds.size() < 12) return false;
+
+        cv::Mat foreground, background;
+        try {
+            cv::grabCut(bgr, labels, cv::Rect(), background, foreground, 1, cv::GC_INIT_WITH_MASK);
+        } catch (const cv::Exception&) {
+            return false;
+        }
+        cv::Mat components, stats, centers;
+        const auto count = cv::connectedComponentsWithStats(labels & 1, components, stats, centers);
+        std::vector<int> votes(count);
+        for (const auto& seed : seeds) {
+            const auto label = components.at<int>(seed);
+            if (label > 0) ++votes[label];
+        }
+        const auto picked = std::max_element(votes.begin(), votes.end());
+        if (*picked * 2 < static_cast<int>(seeds.size()) || *picked < 12) return false;
+        const auto region = static_cast<int>(std::distance(votes.begin(), picked));
+        const auto* properties = stats.ptr<int>(region);
+        // A component that runs up to the clipped search border is incomplete.
+        if (properties[cv::CC_STAT_LEFT] <= 1 || properties[cv::CC_STAT_TOP] <= 1 ||
+            properties[cv::CC_STAT_LEFT] + properties[cv::CC_STAT_WIDTH] >= bgr.cols - 1 ||
+            properties[cv::CC_STAT_TOP] + properties[cv::CC_STAT_HEIGHT] >= bgr.rows - 1) return false;
+
+        const cv::Rect2f silhouette(searchArea.x + properties[cv::CC_STAT_LEFT] / scale,
+                                   searchArea.y + properties[cv::CC_STAT_TOP] / scale,
+                                   properties[cv::CC_STAT_WIDTH] / scale, properties[cv::CC_STAT_HEIGHT] / scale);
+        const auto overlap = (box & silhouette).area();
+        const auto area = silhouette.area();
+        if (overlap < 0.48 * (box.area() + area - overlap) || area < box.area() * 0.55 || area > box.area() * 2.0) {
+            return false;
+        }
+
+        const float weight = output.reacquired ? 0.85f : 0.66f;
+        const cv::Rect2f refined(box.x + (silhouette.x - box.x) * weight, box.y + (silhouette.y - box.y) * weight,
+                                 box.width + (silhouette.width - box.width) * weight,
+                                 box.height + (silhouette.height - box.height) * weight);
+        for (auto& point : corners) {
+            point = {refined.x + (point.x - box.x) * refined.width / box.width,
+                     refined.y + (point.y - box.y) * refined.height / box.height};
+        }
+        // Record the new extent, without increasing the feature match confidence.
+        const auto normalized = [&](const cv::Point2f& point) {
+            return MSOpenCVPoint{static_cast<double>(point.x) / color.cols, static_cast<double>(point.y) / color.rows};
+        };
+        output.x = refined.x / color.cols;
+        output.y = refined.y / color.rows;
+        output.width = refined.width / color.cols;
+        output.height = refined.height / color.rows;
+        output.top_left = normalized(corners[0]);
+        output.top_right = normalized(corners[1]);
+        output.bottom_right = normalized(corners[2]);
+        output.bottom_left = normalized(corners[3]);
+        output.scale = cv::norm(corners[1] - corners[0]) / (selection.width * color.cols);
+        return true;
+    }
+
+    void advanceSpatialReference(const cv::Mat& gray, const MSOpenCVObservation& observation) {
+        if (observation.reacquired || observation.confidence < 0.70 || observation.inliers < 12) {
+            stableFrames = 0;
+        } else if (++stableFrames == (neuralAppearance() ? 12 : 8)) {
+            auto reference = appearance(gray);
+            if (reference.descriptors.rows >= 12) recentAppearance = std::move(reference);
+            stableFrames = 0;
+        }
+
+        // Successive views of a turning object need not share a single plane.
+        // Rebase after measured motion, keeping the original identity descriptors.
+        for (auto* reference : {&initialAppearance, &recentAppearance}) {
+            if (reference->anchors.empty()) continue;
+            std::vector<cv::Point2f> updated;
+            cv::perspectiveTransform(reference->anchors, updated, transform);
+            reference->anchors = std::move(updated);
+        }
+        anchorCorners = corners;
+        anchorMask = activeMask;
+        for (auto& point : support) point.anchor = point.position;
+        transform = cv::Mat::eye(3, 3, CV_64F);
     }
 
     bool solve(const std::vector<Match>& matches, const cv::Size& size, bool reacquired, MSOpenCVObservation& output) {
@@ -170,18 +430,23 @@ struct MSOpenCVTracker {
         }
         cv::Mat inliers;
         cv::Mat nextTransform;
-        const double threshold = settings.planar ? 1.8 : 1.6;
+        const double threshold = settings.spatial ? 2.7 : (settings.planar ? 1.8 : 1.6);
         if (settings.planar) {
             nextTransform = cv::findHomography(anchors, positions, cv::RANSAC, threshold, inliers, 800, 0.995);
         } else {
-            cv::Mat affine = cv::estimateAffinePartial2D(anchors, positions, inliers, cv::RANSAC, threshold, 800, 0.995, 15);
-            if (affine.empty()) return false;
+            cv::Mat affine = settings.spatial
+                ? cv::estimateAffine2D(anchors, positions, inliers, cv::RANSAC, threshold, 800, 0.995, 15)
+                : cv::estimateAffinePartial2D(anchors, positions, inliers, cv::RANSAC, threshold, 800, 0.995, 15);
+            if (affine.empty() || cv::determinant(affine.colRange(0, 2)) <= 0) return false;
             nextTransform = cv::Mat::eye(3, 3, CV_64F);
             affine.copyTo(nextTransform.rowRange(0, 2));
         }
         if (nextTransform.empty() || !cv::checkRange(nextTransform)) return false;
         const int count = cv::countNonZero(inliers);
-        if (count < settings.minimumInliers || count * 2 < static_cast<int>(matches.size())) return false;
+        const bool confirmingIdentity = reacquired && lost;
+        const int minimumInliers = confirmingIdentity ? std::max(8, settings.minimumInliers) : settings.minimumInliers;
+        const double minimumRatio = confirmingIdentity ? 0.60 : 0.50;
+        if (count < minimumInliers || count < static_cast<double>(matches.size()) * minimumRatio) return false;
 
         std::vector<cv::Point2f> nextCorners, nextMask, projected;
         cv::perspectiveTransform(anchorCorners, nextCorners, nextTransform);
@@ -191,9 +456,11 @@ struct MSOpenCVTracker {
         const auto& anchorFootprint = anchorMask.empty() ? anchorCorners : anchorMask;
         if (!std::all_of(footprint.begin(), footprint.end(), [&](const auto& point) { return contains(size, point); })
             || !cv::isContourConvex(footprint) || !cv::isContourConvex(nextCorners)) return false;
-        const double initialArea = cv::contourArea(anchorFootprint);
-        const double areaRatio = cv::contourArea(footprint) / initialArea;
+        const double anchorArea = cv::contourArea(anchorFootprint);
+        const double area = cv::contourArea(footprint);
+        const double areaRatio = area / initialArea;
         if (areaRatio < 0.06 || areaRatio > 16) return false;
+        if (settings.spatial && !reacquired && (area < anchorArea * 0.50 || area > anchorArea * 2.0)) return false;
 
         std::vector<cv::Point2f> covered;
         std::vector<Match> nextSupport;
@@ -208,7 +475,7 @@ struct MSOpenCVTracker {
         }
         std::vector<cv::Point2f> hull;
         cv::convexHull(covered, hull);
-        if (cv::contourArea(hull) < initialArea * 0.025) return false;
+        if (cv::contourArea(hull) < anchorArea * (confirmingIdentity ? 0.07 : 0.025)) return false;
 
         transform = nextTransform;
         support = std::move(nextSupport);
@@ -222,7 +489,7 @@ struct MSOpenCVTracker {
         output = {
             bounds.x / size.width, bounds.y / size.height, bounds.width / size.width, bounds.height / size.height,
             normalized(corners[0]), normalized(corners[1]), normalized(corners[2]), normalized(corners[3]),
-            std::atan2(edge.y, edge.x) * 180.0 / CV_PI, cv::norm(edge) / cv::norm(anchorCorners[1] - anchorCorners[0]),
+            std::atan2(edge.y, edge.x) * 180.0 / CV_PI, cv::norm(edge) / (selection.width * size.width),
             std::sqrt(squaredX / count), std::sqrt(squaredY / count),
             static_cast<double>(count) / matches.size() / (1 + std::sqrt((squaredX + squaredY) / count) / 4),
             count, static_cast<int32_t>(matches.size()), reacquired ? 1 : 0
@@ -240,12 +507,25 @@ MSOpenCVTracker* ms_cv_tracker_create(int32_t mode, double x, double y, double w
             case 0: tracker->settings = {64, 4, 2, 1.1f, false, false}; break;
             case 1: tracker->settings = {160, 6, 3, 0.8f, false, true}; break;
             case 2: tracker->settings = {220, 8, 3, 0.8f, true, true}; break;
+            case 3: tracker->settings = {220, 8, 4, 1.25f, false, true, true}; break;
             default: return nullptr;
         }
         return tracker.release();
     } catch (...) {
         return nullptr;
     }
+}
+
+int32_t ms_cv_tracker_set_xfeat_model(MSOpenCVTracker* tracker, const char* path) {
+#if defined(MS_AI_ONNX)
+    if (!tracker || !path || !tracker->settings.spatial || !tracker->previous.empty()) return 0;
+    tracker->xfeat.reset(ms_xfeat_open(path));
+    return tracker->xfeat ? 1 : 0;
+#else
+    (void)tracker;
+    (void)path;
+    return 0;
+#endif
 }
 
 int32_t ms_cv_tracker_set_mask(MSOpenCVTracker* tracker, const MSOpenCVPoint* points, size_t count) {
@@ -289,12 +569,19 @@ int32_t ms_cv_tracker_step(MSOpenCVTracker* tracker, const uint8_t* bgra, int32_
         cv::cvtColor(color, gray, cv::COLOR_BGRA2GRAY);
         if (tracker->previous.empty()) return tracker->initialize(gray) ? 1 : 0;
         if (gray.size() != tracker->previous.size()) return -1;
-        const bool accepted = tracker->solve(tracker->opticalFlow(gray), gray.size(), false, *output)
-            || (tracker->settings.recover && tracker->solve(tracker->recoverMatches(gray), gray.size(), true, *output));
-        if (!accepted) return 0;
-        if (static_cast<int>(tracker->support.size()) < tracker->settings.featureLimit / 2) {
+        const bool accepted = (!tracker->lost && tracker->solve(tracker->opticalFlow(gray), gray.size(), false, *output))
+            || (tracker->settings.recover && tracker->recover(gray, *output));
+        if (!accepted) {
+            tracker->lost = true;
+            tracker->stableFrames = 0;
+            return 0;
+        }
+        tracker->lost = false;
+        const bool freshOutline = tracker->settings.spatial && tracker->refineSpatialBounds(color, *output);
+        if (freshOutline || static_cast<int>(tracker->support.size()) < tracker->settings.featureLimit / 2) {
             tracker->replenish(gray);
         }
+        if (tracker->settings.spatial) tracker->advanceSpatialReference(gray, *output);
         tracker->previous = gray;
         return 1;
     } catch (...) {

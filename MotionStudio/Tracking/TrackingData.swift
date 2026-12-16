@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreMedia
 
 struct PixelRect: Codable, Equatable {
     let x: Double
@@ -58,8 +59,10 @@ struct TrackingResult: Codable, Equatable {
     enum Termination: String, Codable { case endOfClip, targetLost }
 
     func subset(in frames: ClosedRange<Int>) -> Self? {
-        var kept = Array(samples.drop { $0.frameIndex < frames.lowerBound }.prefix { $0.frameIndex <= frames.upperBound })
-        guard let first = kept.first, first.bounds != nil else { return nil }
+        let included = samples.drop { $0.frameIndex < frames.lowerBound }.prefix { $0.frameIndex <= frames.upperBound }
+        // A cut can start inside an unresolved gap and still have usable tracking later.
+        var kept = Array(included.drop { $0.bounds == nil })
+        guard let first = kept.first else { return nil }
         kept[0] = TrackSample(frameIndex: first.frameIndex, presentationTime: first.presentationTime, state: .seed,
                               bounds: first.bounds, confidence: nil, motion: first.motion, outline: first.outline)
         return Self(source: source, termination: kept.last?.state == .lost ? .targetLost : .endOfClip, samples: kept)
@@ -75,6 +78,12 @@ struct TrackingResult: Codable, Equatable {
         case schemaVersion, coordinateSpace, source, termination, samples
     }
 
+    var recoveredCount: Int {
+        zip(samples, samples.dropFirst()).reduce(0) { count, pair in
+            count + (pair.0.state == .lost && pair.1.state == .tracked ? 1 : 0)
+        }
+    }
+
     var hasTrackedFrames: Bool {
         samples.dropFirst().contains { $0.state == .tracked }
     }
@@ -85,14 +94,23 @@ struct TrackingResult: Codable, Equatable {
         return samples.indices.contains(offset) ? samples[offset] : nil
     }
 
-    func replacingSuffix(with correction: TrackingResult) -> TrackingResult {
-        guard let start = correction.samples.first?.frameIndex, sample(at: start) != nil else { return correction }
+    func replacingSuffix(with correction: TrackingResult, timestamps: [CMTime] = []) -> TrackingResult {
+        guard let start = correction.samples.first?.frameIndex else { return self }
+        let prefix = Array(samples.prefix { $0.frameIndex < start })
+        var gap: [TrackSample] = []
+        if let last = prefix.last, last.frameIndex + 1 < start, timestamps.indices.contains(start) {
+            gap = ((last.frameIndex + 1)..<start).map { index in
+                TrackSample(frameIndex: index, presentationTime: MediaTimestamp(timestamps[index]), state: .lost,
+                            bounds: nil, confidence: 0)
+            }
+        }
         return TrackingResult(source: source, termination: correction.termination,
-                              samples: Array(samples.prefix { $0.frameIndex < start }) + correction.samples)
+                              samples: prefix + gap + correction.samples)
     }
 }
 
 struct TrackingProgress {
     let processed: Int
     let total: Int
+    var detail: String?
 }

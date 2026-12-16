@@ -2,6 +2,19 @@ import Foundation
 
 /// A non-destructive section of the shared source. Handles can only move within its split bounds.
 struct CutSegment: Identifiable, Codable, Equatable {
+    struct Look: Codable, Equatable {
+        var lockEnabled = true
+        var lockStrength = 1.0
+        var speedEnabled = false
+        var speedStrength = 1.0
+        var speedMode = SpeedAnalysisMode.light
+        var speedEvidence: TrackingResult?
+        var speedEngineUsed: CinematicTracker?
+        var zoom = 1.0
+        var edges = StabilizationEdges.fill
+        var blur = MotionBlurSettings()
+    }
+
     struct Cinematic: Codable, Equatable {
         var target: CinematicEdit.Target?
         var edit: CinematicEdit?
@@ -19,6 +32,10 @@ struct CutSegment: Identifiable, Codable, Equatable {
     var duration: MediaTimestamp?
     var sourceStart: MediaTimestamp?
     var gapBefore: MediaTimestamp?
+    var name: String?
+    var look: Look?
+
+    func displayName(fallback: String) -> String { name ?? fallback }
 
     func split(before frame: Int, in sourceFrames: FrameIndex? = nil) -> (left: Self, right: Self)? {
         guard frame > trim.first, frame <= trim.last else { return nil }
@@ -41,7 +58,9 @@ struct CutSegment: Identifiable, Codable, Equatable {
                                                                         manualTarget: manual, trackerUsed: edit.trackerUsed)
             cinema.enabled = cinema.enabled && cinema.edit != nil
         }
+        var inheritedLook = look
+        inheritedLook?.speedEvidence = look?.speedEvidence?.subset(in: frames)
         return Self(id: id, bounds: bounds, trim: trim, tracking: tracking, cinematic: cinema, sourceID: sourceID,
-                    gapBefore: id == self.id ? gapBefore : nil)
+                    gapBefore: id == self.id ? gapBefore : nil, name: name, look: inheritedLook)
     }
 }
