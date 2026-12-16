@@ -19,6 +19,10 @@ on:
         description: Run the standard Online TAPIR JAX reference
         type: boolean
         default: false
+      verify_tapnextpp:
+        description: Run the official TAPNext++ 256 recurrent model on CPU
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       additional_models:
@@ -218,3 +222,30 @@ jobs:
           path: build/online-tapir-reference.json
           if-no-files-found: error
           retention-days: 7
+
+  tapnextpp-reference:
+    if: ${{ inputs.verify_tapnextpp }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run upstream recurrent inference with official weights
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/google-deepmind/tapnet.git "$RUNNER_TEMP/tapnet"
+          git -C "$RUNNER_TEMP/tapnet" checkout --detach ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b
+          curl -fLsS --retry 3 https://storage.googleapis.com/dm-tapnet/tapnextpp/tapnextpp_ckpt.pt -o "$RUNNER_TEMP/tapnextpp_ckpt.pt"
+          python -m pip install torch==2.7.1+cpu torchvision==0.22.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==1.26.4 einops==0.8.1
+          mkdir -p build
+          python scripts/ai/verify-tapnextpp.py --upstream "$RUNNER_TEMP/tapnet" \
+            --weights "$RUNNER_TEMP/tapnextpp_ckpt.pt" | tee build/tapnextpp-reference.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tapnextpp-reference
+          path: build/tapnextpp-reference.json
+          if-no-files-found: error
+          retention-days: 14
