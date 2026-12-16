@@ -8,37 +8,41 @@ final class OpenCVTrackingTests: XCTestCase {
     private let seedRegion = CGRect(x: 76.0 / 320, y: 50.0 / 208, width: 92.0 / 320, height: 76.0 / 208)
 
     #if MOTIONSTUDIO_AI
-    func testBundledCinematicModelsTrackAVFoundationFrames() async throws {
+    func testBundledCoTracker3() async throws { try await checkPointTracker(.coTracker3) }
+    func testBundledStandardTAPIR() async throws { try await checkPointTracker(.tapirStandard) }
+    func testBundledBootsTAPIR() async throws { try await checkPointTracker(.tapir) }
+    func testBundledOnlineBootsTAPIR() async throws { try await checkPointTracker(.tapirOnlineBoots) }
+    func testBundledLongCoTracker3() async throws { try await checkPointTracker(.coTracker3Long, end: 24) }
+    func testBundledRAFTSmall() async throws { try await checkFlowTracker(.raftSmall) }
+    func testBundledRAFTLarge() async throws { try await checkFlowTracker(.raftLarge) }
+
+    private func checkPointTracker(_ engine: CinematicTracker, end: Int = 12) async throws {
+        executionTimeAllowance = 180
+        guard engine.modelURL != nil else { throw XCTSkip("This build did not package \(engine.title).") }
         let clip = try await openFixture("opencv-motion")
         let selection = SubjectSelection(shape: .rectangle, bounds: seedRegion)
-        let engines = CinematicTracker.pointModels.filter { $0.modelURL != nil }
-        guard !engines.isEmpty else { throw XCTSkip("This build did not package point tracker checkpoints.") }
-        for engine in engines {
-            let result = try await AIPointTrackingEngine.track(clip: clip, frames: 0...12, selection: selection, engine: engine) { _ in }
-            XCTAssertEqual(result.samples.first?.presentationTime, MediaTimestamp(clip.frames.timestamps[0]), engine.title)
-            XCTAssertGreaterThanOrEqual(result.samples.filter { $0.state == .tracked }.count, 9, engine.title)
-            XCTAssertEqual(result.samples.last?.frameIndex, 12, engine.title)
-        }
+        let result = try await AIPointTrackingEngine.track(clip: clip, frames: 0...end, selection: selection,
+                                                           engine: engine, timeLimit: 120) { _ in }
+        XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.prefix(end + 1).map(MediaTimestamp.init))
+        XCTAssertGreaterThanOrEqual(result.samples.filter { $0.state == .tracked }.count, end * 3 / 4, engine.title)
     }
 
-    func testBundledRAFTModelsTrackAVFoundationFrames() async throws {
+    private func checkFlowTracker(_ engine: CinematicTracker) async throws {
+        executionTimeAllowance = 180
+        guard engine.modelURL != nil else { throw XCTSkip("This build did not package \(engine.title).") }
         let clip = try await openFixture("opencv-motion")
         let selection = SubjectSelection(shape: .rectangle, bounds: seedRegion)
-        let engines = CinematicTracker.flowModels.filter { $0.modelURL != nil }
-        guard !engines.isEmpty else { throw XCTSkip("This build did not package RAFT checkpoints.") }
-        for engine in engines {
-            let started = ContinuousClock.now
-            let (result, used) = try await CinematicTracker.analyze(clip: clip, start: 0, end: 4, selection: selection,
-                                                                   requested: engine) { _, _ in }
-            XCTAssertEqual(used, engine)
-            XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.prefix(5).map(MediaTimestamp.init))
-            XCTAssertEqual(result.samples.dropFirst().filter { $0.state == .tracked }.count, 4)
-            let seed = try XCTUnwrap(result.samples.first?.bounds?.rect)
-            let last = try XCTUnwrap(result.samples.last?.bounds?.rect)
-            let error = hypot(last.midX - seed.midX - 4 * 1.35, last.midY - seed.midY - 4 * 0.73)
-            XCTAssertLessThan(error, 3.5, engine.title)
-            print("\(used.title) · four decoded frame pairs · \(started.duration(to: .now))")
-        }
+        let started = ContinuousClock.now
+        let (result, used) = try await CinematicTracker.analyze(clip: clip, start: 0, end: 4, selection: selection,
+                                                               requested: engine) { _, _ in }
+        XCTAssertEqual(used, engine)
+        XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.prefix(5).map(MediaTimestamp.init))
+        XCTAssertEqual(result.samples.dropFirst().filter { $0.state == .tracked }.count, 4)
+        let seed = try XCTUnwrap(result.samples.first?.bounds?.rect)
+        let last = try XCTUnwrap(result.samples.last?.bounds?.rect)
+        let error = hypot(last.midX - seed.midX - 4 * 1.35, last.midY - seed.midY - 4 * 0.73)
+        XCTAssertLessThan(error, 3.5, engine.title)
+        print("\(used.title) · four decoded frame pairs · \(started.duration(to: .now))")
     }
     #endif
 

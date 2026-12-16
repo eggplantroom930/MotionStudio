@@ -24,6 +24,10 @@ on:
         description: Also validate and package the optional RAFT Small and Large models
         type: boolean
         default: false
+      with_long_ai:
+        description: Also validate and package 32-frame CoTracker3 Offline
+        type: boolean
+        default: false
       direct_ipa:
         description: Upload additional temporary IPA parts for direct file delivery
         type: boolean
@@ -75,8 +79,14 @@ jobs:
     if: ${{ !inputs.source_ipa_run && inputs.with_flow_ai }}
     uses: ./.github/workflows/ai-flow.yml
 
+  long-tracking:
+    if: ${{ !inputs.source_ipa_run && inputs.with_long_ai }}
+    uses: ./.github/workflows/ai-trackers.yml
+    with:
+      only_long_offline: true
+
   build:
-    needs: [tracking-models, additional-tracking-models, optical-flow]
+    needs: [tracking-models, additional-tracking-models, optical-flow, long-tracking]
     if: ${{ always() && !cancelled() && !inputs.source_ipa_run }}
     runs-on: ${{ inputs.runner_image || 'macos-26' }}
     timeout-minutes: 45
@@ -85,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
-        if: needs.tracking-models.result != 'skipped' || needs.additional-tracking-models.result != 'skipped' || needs.optical-flow.result != 'skipped'
+        if: needs.tracking-models.result != 'skipped' || needs.additional-tracking-models.result != 'skipped' || needs.optical-flow.result != 'skipped' || needs.long-tracking.result != 'skipped'
         with:
           pattern: tracker-*
           merge-multiple: true
@@ -95,6 +105,9 @@ jobs:
         run: |
           test -s build/ai-models/tapir-standard.onnx
           test -s build/ai-models/tapir-online-boots.onnx
+      - name: Check requested long-context graph
+        if: inputs.with_long_ai
+        run: test -s build/ai-models/cotracker3-32.onnx
       - name: Check requested optical flow models
         if: inputs.with_flow_ai
         run: |
@@ -167,7 +180,7 @@ jobs:
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
           printf '%s  %s\n' 8c49adf3e771ccc900af7e1355405c3c885022108c5a877dbfb1b230f931c151 "$app/xfeat.onnx" | shasum -a 256 -c -
-          for model in cotracker3 tapir tapir-standard tapir-online-boots raft-small raft-large; do
+          for model in cotracker3 tapir tapir-standard tapir-online-boots cotracker3-32 raft-small raft-large; do
             if test -f "build/ai-models/$model.onnx"; then
               cmp -s "build/ai-models/$model.onnx" "$app/$model.onnx"
             fi

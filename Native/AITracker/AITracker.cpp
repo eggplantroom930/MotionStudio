@@ -7,7 +7,6 @@
 #include <onnxruntime/onnxruntime_cxx_api.h>
 
 namespace {
-constexpr int64_t frames = 16;
 constexpr int64_t points = 9;
 constexpr int64_t edge = 256;
 
@@ -27,14 +26,22 @@ Ort::SessionOptions options() {
 }
 
 struct MSAITracker {
-    explicit MSAITracker(const char *path) : session(environment(), path, options()) { }
+    MSAITracker(const char *path, int64_t frames) : session(environment(), path, options()), frames(frames) {}
     Ort::Session session;
     Ort::RunOptions run;
+    int64_t frames;
 };
 
-MSAITracker *ms_ai_open(const char *path) {
-    if (!path) return nullptr;
-    try { return new MSAITracker(path); }
+MSAITracker *ms_ai_open(const char *path, int32_t frames) {
+    if (!path || (frames != 16 && frames != 32)) return nullptr;
+    try {
+        auto tracker = std::make_unique<MSAITracker>(path, frames);
+        const auto input = tracker->session.GetInputTypeInfo(0);
+        const auto tensor = input.GetTensorTypeAndShapeInfo();
+        if (tensor.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+            tensor.GetShape() != std::vector<int64_t>{1, frames, 3, edge, edge}) return nullptr;
+        return tracker.release();
+    }
     catch (...) { return nullptr; }
 }
 
@@ -51,7 +58,8 @@ int32_t ms_ai_run(MSAITracker *tracker, float *video, float *queries, float *coo
     if (!tracker || !video || !queries || !coordinates || !confidence) return 0;
     try {
         const auto cpu = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-        constexpr std::array<int64_t, 5> videoShape{1, frames, 3, edge, edge};
+        const auto frames = tracker->frames;
+        const std::array<int64_t, 5> videoShape{1, frames, 3, edge, edge};
         constexpr std::array<int64_t, 3> queryShape{1, points, 3};
         const std::array<Ort::Value, 2> inputs{
             Ort::Value::CreateTensor<float>(cpu, video, frames * 3 * edge * edge, videoShape.data(), videoShape.size()),
@@ -111,7 +119,7 @@ int32_t ms_flow_run(MSOpticalFlow *flow, float *first, float *second, float *vec
     } catch (...) { return 0; }
 }
 #else
-MSAITracker *ms_ai_open(const char *) { return nullptr; }
+MSAITracker *ms_ai_open(const char *, int32_t) { return nullptr; }
 void ms_ai_close(MSAITracker *) { }
 void ms_ai_stop(MSAITracker *) { }
 int32_t ms_ai_run(MSAITracker *, float *, float *, float *, float *) { return 0; }

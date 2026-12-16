@@ -774,6 +774,7 @@ struct EditorView: View {
                             detail(measurement.engine.title, "\(measurement.tracked) 프레임 · \(measurement.seconds.formatted(.number.precision(.fractionLength(1))))초" + suffix)
                         }
                         detail("결과 불일치", "\(report.disputedFrames.count) 프레임")
+                        AnalysisComparisonChart(report: report) { model.seek(to: $0) }
                         if let first = report.disputedFrames.first(where: { $0 > model.frameIndex }) ?? report.disputedFrames.first {
                             Button("불일치 프레임으로 이동", systemImage: "exclamationmark.triangle") { model.seek(to: first) }
                         }

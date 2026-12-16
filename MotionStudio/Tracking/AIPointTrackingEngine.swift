@@ -6,7 +6,6 @@ import CoreVideo
 /// shape and pixel convention validated by scripts/ai/export-trackers.py.
 enum AIPointTrackingEngine {
     private static let edge = 256
-    private static let window = 16
     private static let points = 9
     private static let planeSize = edge * edge
     private static let frameValues = planeSize * 3
@@ -65,9 +64,11 @@ enum AIPointTrackingEngine {
     private final class Session: @unchecked Sendable {
         let handle: OpaquePointer
         let engine: CinematicTracker
+        var window: Int { engine.framesPerWindow }
 
         init(_ engine: CinematicTracker) throws {
-            guard let path = engine.modelURL?.path, let handle = path.withCString({ ms_ai_open($0) }) else {
+            guard let path = engine.modelURL?.path,
+                  let handle = path.withCString({ ms_ai_open($0, Int32(engine.framesPerWindow)) }) else {
                 throw ModelError.unavailable(engine)
             }
             self.handle = handle
@@ -112,6 +113,7 @@ enum AIPointTrackingEngine {
                             autoRecover: Bool, timeLimit: Int?,
                             progress: @MainActor (TrackingProgress) -> Void) async throws -> TrackingResult {
         let times = clip.frames.timestamps
+        let window = session.window
         let square = CGSize(width: edge, height: edge)
         let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize, rasterSize: square)
         let decoder = try VideoDecoder(asset: clip.asset, track: clip.track, start: times[frames.lowerBound])
@@ -150,7 +152,7 @@ enum AIPointTrackingEngine {
                 for slot in buffered..<window { copySlot(in: &buffer, from: buffered - 1, to: slot, count: 1) }
             }
             let elapsed = inferenceStarted.duration(to: .now).components.seconds
-            let detail = predictions.isEmpty ? "첫 16프레임 구간 분석 중" : "\(buffered)프레임 구간 분석 중 · 경과 \(elapsed)초"
+            let detail = predictions.isEmpty ? "첫 \(buffered)프레임 구간 분석 중" : "\(buffered)프레임 구간 분석 중 · 경과 \(elapsed)초"
             await progress(TrackingProgress(processed: predictions.count, total: frames.count, detail: detail))
             let (coordinates, scores) = try session.run(video: &buffer, anchors: anchors.map(anchorFit.apply), timeLimit: timeLimit)
             var fits: [AIMotionFit?] = [anchorFit]
@@ -168,8 +170,10 @@ enum AIPointTrackingEngine {
                 predictions.append(contentsOf: fits.prefix(through: loss))
                 break
             }
-            let continuation = nextRead <= frames.upperBound
-                ? ((7...12).reversed().first { fits[$0] != nil } ?? (13...15).first { fits[$0] != nil }) : nil
+            let preferred = (window / 2 - 1)...(window * 3 / 4)
+            let fallback = (preferred.upperBound + 1)..<window
+            let continuation = buffered == window && nextRead <= frames.upperBound
+                ? (preferred.reversed().first { fits[$0] != nil } ?? fallback.first { fits[$0] != nil }) : nil
             if let continuation, let nextAnchor = fits[continuation] {
                 predictions.append(contentsOf: fits.prefix(continuation))
                 anchorFit = nextAnchor

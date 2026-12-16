@@ -26,7 +26,7 @@ enum AnalysisQuality: String, Codable, CaseIterable, Identifiable {
         case .high: [.coTracker3]
         case .ultra: [.coTracker3, .tapirStandard]
         case .extreme: [.coTracker3, .tapir, .raftLarge]
-        case .research: [.coTracker3, .tapir, .tapirStandard, .raftLarge, .openCVXFeat]
+        case .research: [.coTracker3Long, .tapir, .tapirStandard, .raftLarge, .openCVXFeat]
         case .custom: []
         }
     }
@@ -91,7 +91,7 @@ struct TrackingAnalysisPipeline {
                 used = recovered.engine
                 results.append(recovered.result)
                 measurements.append(.init(engine: recovered.engine, seconds: recovered.seconds,
-                                          tracked: recovered.result.samples.filter { $0.state == .tracked }.count, reused: true))
+                                          result: recovered.result, reused: true))
                 await progress(used, .init(processed: (index + 1) * frames.count, total: engines.count * frames.count,
                                            detail: "저장된 모델 분석 복원 · \(index + 1)/\(engines.count)"))
                 continue
@@ -109,8 +109,7 @@ struct TrackingAnalysisPipeline {
             let elapsed = start.duration(to: .now).components
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
             try checkpoint?.save(.init(result: result, engine: actual, seconds: seconds), for: engine)
-            measurements.append(.init(engine: actual, seconds: seconds,
-                                      tracked: result.samples.filter { $0.state == .tracked }.count))
+            measurements.append(.init(engine: actual, seconds: seconds, result: result))
         }
         guard let result = results.first else { throw TrackingBackendError.unavailable }
         guard results.count > 1 else { return (result, used, nil) }
@@ -121,11 +120,35 @@ struct TrackingAnalysisPipeline {
 
     struct Report: Codable, Equatable {
         struct Measurement: Codable, Equatable, Identifiable {
+            struct Point: Codable, Equatable, Identifiable {
+                let frame: Int
+                let x: Double
+                let y: Double
+                let confidence: Float?
+                var id: Int { frame }
+            }
+
             let engine: CinematicTracker
             let seconds: Double
             let tracked: Int
-            var reused: Bool? = nil
+            let reused: Bool?
+            let points: [Point]?
             var id: CinematicTracker { engine }
+
+            init(engine: CinematicTracker, seconds: Double, result: TrackingResult, reused: Bool = false) {
+                self.engine = engine
+                self.seconds = seconds
+                self.reused = reused
+                tracked = result.samples.reduce(0) { $0 + ($1.state == .tracked ? 1 : 0) }
+                // Keep the project report small. The complete trace can still be
+                // recovered from the per-model checkpoint when caching is enabled.
+                let stride = max(1, (result.samples.count + 119) / 120)
+                points = result.samples.enumerated().compactMap { offset, sample in
+                    guard offset.isMultiple(of: stride) || offset == result.samples.count - 1,
+                          let rect = sample.bounds?.rect else { return nil }
+                    return Point(frame: sample.frameIndex, x: rect.midX, y: rect.midY, confidence: sample.confidence)
+                }
+            }
         }
 
         let measurements: [Measurement]

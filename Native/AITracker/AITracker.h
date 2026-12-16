@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 typedef struct MSAITracker MSAITracker;
-MSAITracker *ms_ai_open(const char *path);
+MSAITracker *ms_ai_open(const char *path, int32_t frames);
 void ms_ai_close(MSAITracker *tracker);
 void ms_ai_stop(MSAITracker *tracker);
 // Input is flattened B,T,C,H,W; outputs are B,T,N,2 and B,T,N.

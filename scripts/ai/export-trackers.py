@@ -151,14 +151,19 @@ def validate_session(path, model, weights, causal):
 
 
 def main():
+    global FRAMES
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", choices=("cotracker3", "tapir", "tapir-standard", "tapir-online-boots"))
     parser.add_argument("--upstream", required=True, type=Path)
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--frames", type=int, choices=(16, 32), default=FRAMES)
     args = parser.parse_args()
+    if args.frames != 16 and args.engine != "cotracker3":
+        parser.error("the longer context graph is only validated for CoTracker3 Offline")
     if args.weights is None and os.environ.get("MOTIONSTUDIO_CONVERTER_SMOKE") != "1":
         parser.error("an official checkpoint is required to generate an app model")
+    FRAMES = args.frames
 
     torch.set_num_threads(2)
     torch.manual_seed(24)
@@ -169,13 +174,15 @@ def main():
     model = (CoTracker(args.weights) if args.engine == "cotracker3" else TAPIR(args.weights, args.engine)).eval()
     video, queries, _ = fixture()
     args.out.mkdir(parents=True, exist_ok=True)
-    name = args.engine if args.weights else f"{args.engine}-smoke"
+    variant = args.engine if FRAMES == 16 else f"{args.engine}-{FRAMES}"
+    name = variant if args.weights else f"{variant}-smoke"
     path = args.out / f"{name}.onnx"
     with torch.inference_mode():
         torch.onnx.export(model, (torch.from_numpy(video), torch.from_numpy(queries)), str(path), dynamo=False,
                           opset_version=OPSET, input_names=["video", "queries"], output_names=["tracks", "confidence"])
     onnx.checker.check_model(str(path))
     report = validate_session(path, model, args.weights, args.engine == "tapir-online-boots")
+    report["frames_per_window"] = FRAMES
     report["checkpoint_sha256"] = hashlib.file_digest(args.weights.open("rb"), "sha256").hexdigest() if args.weights else None
     report["model_bytes"] = path.stat().st_size
     report["peak_process_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)

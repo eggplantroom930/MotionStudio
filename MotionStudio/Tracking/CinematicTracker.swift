@@ -3,6 +3,7 @@ import AVFoundation
 enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
     case highest, openCVFast, openCV, openCVSpatial, openCVXFeat, coTracker3, tapir, tapirStandard, tapirOnlineBoots
     case raftSmall, raftLarge
+    case coTracker3Long
     var id: Self { self }
 
     var title: String {
@@ -13,6 +14,7 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         case .openCVSpatial: "OpenCV 입체 물체 · 자세 변화"
         case .openCVXFeat: "입체 물체 · XFeat 복귀 모델"
         case .coTracker3: "CoTracker3 Offline · 16프레임 구간"
+        case .coTracker3Long: "CoTracker3 Offline · 32프레임 구간"
         case .tapir: "TAPIR (BootsTAPIR v2)"
         case .tapirStandard: "표준 TAPIR"
         case .tapirOnlineBoots: "Online BootsTAPIR · 구간 분석"
@@ -31,6 +33,7 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         case .tapirStandard: load = "4 · 무거움"
         case .coTracker3, .raftSmall: load = "5 · 고부하"
         case .tapir, .tapirOnlineBoots, .raftLarge: load = "6 · 매우 무거움"
+        case .coTracker3Long: load = "7 · 긴 시간 문맥"
         }
         return "\(title) · \(load)"
     }
@@ -38,6 +41,7 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
     var modelName: String? {
         switch self {
         case .coTracker3: "cotracker3"
+        case .coTracker3Long: "cotracker3-32"
         case .tapir: "tapir"
         case .tapirStandard: "tapir-standard"
         case .tapirOnlineBoots: "tapir-online-boots"
@@ -47,8 +51,9 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    static let pointModels: [Self] = [.coTracker3, .tapir, .tapirStandard, .tapirOnlineBoots]
+    static let pointModels: [Self] = [.coTracker3, .tapir, .tapirStandard, .tapirOnlineBoots, .coTracker3Long]
     static let flowModels: [Self] = [.raftSmall, .raftLarge]
+    var framesPerWindow: Int { self == .coTracker3Long ? 32 : 16 }
 
     static var available: [Self] {
         let classical: [Self] = [.highest, .openCVFast, .openCV, .openCVSpatial]

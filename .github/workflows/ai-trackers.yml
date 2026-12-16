@@ -23,9 +23,16 @@ on:
         description: Run the official TAPNext++ 256 recurrent model on CPU
         type: boolean
         default: false
+      only_long_offline:
+        description: Convert only the 32-frame CoTracker3 Offline graph
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       additional_models:
+        type: boolean
+        default: false
+      only_long_offline:
         type: boolean
         default: false
 
@@ -34,7 +41,7 @@ permissions:
 
 jobs:
   models:
-    if: ${{ !inputs.additional_models }}
+    if: ${{ !inputs.additional_models && !inputs.only_long_offline }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -90,6 +97,44 @@ jobs:
           path: build/ai-models/
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
+
+  long-offline-cotracker:
+    if: ${{ inputs.only_long_offline }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        id: tracker-cache
+        with:
+          path: build/ai-models
+          key: ai-cotracker3-32-82e02e8-2670d4562-${{ hashFiles('scripts/ai/export-trackers.py', 'scripts/ai/requirements.txt') }}
+      - uses: actions/setup-python@v5
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - name: Verify the longer context graph against official CoTracker3 Offline
+        if: steps.tracker-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/facebookresearch/co-tracker.git "$RUNNER_TEMP/cotracker"
+          git -C "$RUNNER_TEMP/cotracker" checkout --detach 82e02e8029753ad4ef13cf06be7f4fc5facdda4d
+          curl -fLsS --retry 3 https://huggingface.co/facebook/cotracker3/resolve/main/scaled_offline.pth -o "$RUNNER_TEMP/cotracker.pth"
+          printf '%s  %s\n' 2670d4562ed69326dda775a26e54883925cd11b6fc9b24cb7aa9f8078bce7834 \
+            "$RUNNER_TEMP/cotracker.pth" | sha256sum -c -
+          python -m pip install torch==2.7.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r scripts/ai/requirements.txt
+          python scripts/ai/export-trackers.py cotracker3 --frames 32 --upstream "$RUNNER_TEMP/cotracker" \
+            --weights "$RUNNER_TEMP/cotracker.pth" --out build/ai-models
+      - name: Publish validation results
+        run: cat build/ai-models/cotracker3-32.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracker-cotracker3-32
+          path: build/ai-models/
+          if-no-files-found: error
+          retention-days: 14
           compression-level: 0
 
   additional-tapir:
