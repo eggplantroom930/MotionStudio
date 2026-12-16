@@ -265,7 +265,8 @@ jobs:
                       print(device["name"], runtime)
                       sys.exit(0)
           sys.exit("No available iPad simulator")' "$sdk_version"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: opencv-simulator-cache
         if: ${{ !cancelled() && steps.simulator.conclusion == 'success' }}
         with:
           path: build/opencv/iphonesimulator
@@ -275,6 +276,11 @@ jobs:
         if: ${{ !cancelled() && steps.simulator.conclusion == 'success' }}
         timeout-minutes: 10
         run: scripts/build-opencv.sh iphonesimulator "$(uname -m)"
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.simulator-native.conclusion == 'success' && steps.opencv-simulator-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: build/opencv/iphonesimulator
+          key: ${{ steps.opencv-simulator-cache.outputs.cache-primary-key }}
       - name: Run iPad simulator tests
         if: ${{ !cancelled() && steps.simulator-native.conclusion == 'success' }}
         timeout-minutes: 15

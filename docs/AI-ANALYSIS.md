@@ -1,13 +1,19 @@
-# MotionStudio 2.12.1 AI 분석
+# MotionStudio 2.12.2 AI 분석
 
 ## 실행과 설치
 
-[경량판 설치 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49792472581/artifacts/16996631344) · [전체 모델판 설치 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49794064374/artifacts/16998276734)
+[경량판 설치 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49798692964/artifacts/17000186057) · [전체 모델판 설치 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49798688041/artifacts/16999951963)
 
 1. [GitHub Actions](https://github.com/eggplantroom930/MotionStudio/actions/workflows/ipados.yml)의 `MotionStudio-Install` ZIP을 풀고 SideStore의 **My Apps → +**에서 `MotionStudio.ipa`를 선택한다.
 2. 기본 IPA에서 RAFT를 사용하려면 **AI 모델 관리 → RAFT Small 또는 RAFT Large → 검증된 ONNX 가져오기**에서 MotionStudio 배포본의 대응 파일을 선택한다. 앱에서 크기와 SHA-256을 모두 확인한다. 테스트용 통합 IPA는 `with_flow_ai`로 만들 수 있다.
 3. 영상에서 피사체를 지정하고 **시네마틱 → 분석 품질**을 선택한다. **Custom**에서는 추적 모델과 추가 실행 순서를 지정한다. **속도 보정 → 피사체 측정 모델**에서도 RAFT를 별도로 선택할 수 있다. 속도 보정에는 기존 OpenCV Kalman, Huber와 크기 기울기 알고리즘이 적용된다.
 4. 고급 분석 설정에서 결과 결합 방식, 추론 시간 제한과 완료한 모델 분석 재사용 여부를 설정한다. **분석 프리셋 관리**는 현재 설정의 기기 저장 및 JSON 가져오기·내보내기를 제공한다.
+
+### 2.12.2 빌드 및 테스트
+
+- 경량판과 전체 모델판을 iPadOS 17 이상 ARM64 대상으로 빌드했다. 두 macOS 러너에서 테스트 68개씩 통과했다. [경량판 빌드와 테스트](https://github.com/eggplantroom930/MotionStudio/actions/runs/49798692964/job/153424875613) · [전체 모델판 빌드와 테스트](https://github.com/eggplantroom930/MotionStudio/actions/runs/49798688041/job/153425602711)
+- iPad 시뮬레이터 테스트 77개를 통과했다. CoTracker3 Offline 32는 25개 AVFoundation 프레임의 원본 PTS, 추적 성공 프레임 수 22개 이상, 최종 중심 오차 2.5 원본 px 미만 조건을 충족했다. 이 테스트는 19.05초에 실행됐다. RAFT Small과 Large의 네 프레임 쌍 양방향 추적 시험은 각각 4.28초와 16.30초에 통과했다. [iPad 시뮬레이터 테스트 로그](https://github.com/eggplantroom930/MotionStudio/actions/runs/49798688041/job/153425602711)
+- 2.12.1에서는 전체 모델판의 시뮬레이터 테스트 77개 중 1개가 실패했다. 입력 종횡비 보존 후 같은 테스트가 통과했다. [이전 실패 로그](https://github.com/eggplantroom930/MotionStudio/actions/runs/49794064374/job/153409373195)
 
 | 모델 | 실제 실행 경로 | 가중치 |
 | --- | --- | --- |
@@ -23,6 +29,8 @@
 Level 1은 OpenCV 고속 LK, Level 2는 OpenCV 고정밀, Level 3은 OpenCV 입체 피사체 추적, Level 4는 CoTracker3 Offline 16을 실행한다. Level 5는 CoTracker3 Offline 16과 표준 TAPIR을, Level 6은 CoTracker3 Offline 16·BootsTAPIR v2·RAFT Large를 실행한다. Level 7은 CoTracker3 Offline 32·BootsTAPIR v2·표준 TAPIR·RAFT Large·XFeat 복귀 추적을 실행한다. 필요한 모델이 없으면 화면에 모델명을 표시하고 실행을 비활성화한다.
 
 16프레임판과 32프레임판은 같은 공식 가중치를 사용하며 입력 문맥 길이가 다르다. 둘 다 구간을 겹쳐서 분석한다. 32프레임판의 영상 입력 버퍼는 24MiB다. ORT 중간 텐서와 모델 메모리는 별도로 사용된다. 32프레임판 설치에도 [CoTracker3 비상업용 가중치 조건](../ThirdParty/CoTracker-LICENSE.md)이 적용된다.
+
+2.12.1에서는 직사각형 영상을 정사각형으로 늘인 뒤 회전과 확대를 추정하여 320 × 208 검증 영상의 뒤쪽 9프레임이 누락됐다. 2.12.2는 원본 종횡비를 유지한 채 256 × 256 모델 입력을 만들고, 좌표를 원본에 되돌릴 때 모델 입력의 여백을 제외한다. 같은 Linux 시험과 신뢰도 기준으로 24프레임을 모두 추적했고, 최대 중심 오차는 0.304 원본 px였다. [원인 재현 및 보정 비교 로그](https://github.com/eggplantroom930/MotionStudio/actions/runs/49798274357/job/153423400228)
 
 | CoTracker3 Offline Linux 결과 | 16프레임 | 32프레임 |
 | --- | ---: | ---: |
