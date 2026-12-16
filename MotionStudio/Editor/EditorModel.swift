@@ -91,6 +91,7 @@ final class EditorModel: ObservableObject {
     @Published var analysisStages: [CinematicTracker] = []
     @Published var trackingFusion: TrackingFusion = .confidence
     @Published var unlimitedAnalysis = false
+    @Published var reuseAnalysisPasses = false
     @Published var isCinematicEnabled = false { didSet { scheduleProjectSave() } }
     @Published var cinematicZoomLimit = CinematicPlan.defaultLimit { didSet { scheduleProjectSave() } }
     @Published var cinematicSpeedEnabled = true { didSet { scheduleProjectSave() } }
@@ -1423,7 +1424,10 @@ final class EditorModel: ObservableObject {
         let sourceTime = clip.frames.timestamps[seedIndex]
         let composition = framing
         let engine = cinematicEngine
-        let pipeline = analysisQuality == .custom && analysisStages.isEmpty && !unlimitedAnalysis ? nil : cinematicPipeline
+        let project = currentProject?.id
+        let source = currentSourceID.flatMap { timelineSource($0) }
+        let reusePasses = reuseAnalysisPasses && project != nil
+        let pipeline = analysisQuality == .custom && analysisStages.isEmpty && !unlimitedAnalysis && !reusePasses ? nil : cinematicPipeline
         let recover = autoRecoverSubject
         let analysisFrames = currentCut == nil ? nil : kept
         cinematicStage = .subject
@@ -1434,10 +1438,18 @@ final class EditorModel: ObservableObject {
             do {
                 let image = seed == nil ? (try? await PreviewFrame.image(in: clip, at: sourceTime)) : nil
                 try Task.checkCancellation()
+                let checkpoint: (URL, URL)?
+                if reusePasses, let project {
+                    let directory = await projectsStore.analysisDirectory(id: project)
+                    checkpoint = (directory, try await projectsStore.sourceURL(id: project, media: source))
+                } else {
+                    checkpoint = nil
+                }
                 let (edit, motion) = try await CinematicEdit.analyze(clip: clip, startFrame: seedIndex, selection: seed,
                                                                    preview: image, requireSubject: manualTarget != nil,
                                                                    framing: composition, frames: analysisFrames, engine: engine, autoRecover: recover,
                                                                    pipeline: pipeline,
+                                                                   checkpointSource: checkpoint,
                                                                    engineProgress: { self.cinematicAnalyzingEngine = $0 }) { stage, progress in
                     self.cinematicStage = stage
                     self.cinematicProgress = progress

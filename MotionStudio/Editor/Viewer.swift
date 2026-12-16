@@ -56,13 +56,15 @@ struct Viewer: View {
                 let tracking = picking ? nil : model.playbackSubject
                 let strength = model.effectiveLockStrength
                 let viewport = picking ? StabilizationViewport(zoom: 1, edges: .black) : model.stabilizationViewport
+                let showAnchor = !privacyTools && (cinematicTools || model.pointPicker != nil ||
+                    model.framing.placement != .original || model.framing.subject != CGPoint(x: 0.5, y: 0.5))
                 ZStack {
                     if model.isPlaying {
                         PlayerSurface(player: model.player, tracking: tracking, strength: strength, viewport: viewport,
                                       compositesViewport: model.compositesPlaybackViewport, framing: model.framing,
                                       cameraMotion: model.activeCameraMotion, cameraStrength: model.cameraStrength,
                                       cinematicPlan: model.activeCinematicPlan, cinematicZoomLimit: model.cinematicZoomLimit,
-                                      showOutlines: !clean)
+                                      showOutlines: !clean, showAnchor: showAnchor)
                     } else if let frame = model.preview {
                         let trackingFrame = model.currentTime.flatMap {
                             tracking?.frame(at: $0, strength: strength, cropMargin: viewport.cropMargin,
@@ -91,11 +93,11 @@ struct Viewer: View {
                                           isSelection: selected != nil && (!cinematicTools || picking),
                                           vertexHandles: selected?.shape.editsVertices == true)
                         }
-                        if !clean && !comparing && cinematic == nil && camera == nil && (model.pointPicker != nil || model.framing.placement != .original) {
+                        if !clean && !comparing && showAnchor {
                             if let subject = trackingFrame?.subjectPoint {
                                 marker("scope", at: transform.visiblePoint(for: subject), in: size, color: .yellow, zoom: transform.zoom)
                             }
-                            if let target = trackingFrame?.destination, model.framing.placement != .original {
+                            if let target = trackingFrame?.destination, cinematic == nil, camera == nil, model.framing.placement != .original {
                                 marker("plus.circle", at: target, in: size, color: EditorPalette.accent, zoom: transform.zoom)
                             }
                         }

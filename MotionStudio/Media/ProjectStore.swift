@@ -143,6 +143,10 @@ actor ProjectStore {
             .appending(path: media.id.uuidString, directoryHint: .isDirectory).appending(path: media.fileName)
     }
 
+    func analysisDirectory(id: UUID) -> URL {
+        directory(id).appendingPathComponent("TrackingAnalysis", isDirectory: true)
+    }
+
     func relinkMedia(id: UUID, media: TimelineSource?, replacement: URL) throws {
         let target = try sourceURL(id: id, media: media)
         let parent = target.deletingLastPathComponent()

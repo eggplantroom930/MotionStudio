@@ -3,6 +3,34 @@ import XCTest
 @testable import MotionStudio
 
 final class TrackingPreviewTests: XCTestCase {
+    func testConsensusRejectsDistantTracksAndKeepsSourcePTS() throws {
+        let times = [0, 29, 71, 103].map { CMTime(value: Int64($0), timescale: 1000) }
+        let metadata = VideoMetadata(fileName: "VFR.mov", width: 400, height: 400, displayWidth: 400, displayHeight: 400,
+                                     durationSeconds: 0.15, nominalFrameRate: nil, codec: "avc1", bitsPerComponent: 8,
+                                     colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil, hasAudio: false)
+        func track(_ positions: [CGFloat]) -> TrackingResult {
+            .init(source: metadata, termination: .endOfClip, samples: positions.enumerated().map { index, x in
+                .init(frameIndex: index, presentationTime: MediaTimestamp(times[index]), state: index == 0 ? .seed : .tracked,
+                      bounds: PixelRect(CGRect(x: x, y: 50, width: 50, height: 40)), confidence: 0.8)
+            })
+        }
+        let (result, disputes) = try TrackingAnalysisPipeline.combine(
+            [track([30, 40, 50, 60]), track([30, 42, 95, 62]), track([30, 150, 160, 64])],
+            frames: 0...3, times: times, method: .confidence)
+        XCTAssertEqual(result.samples.map(\.presentationTime), times.map(MediaTimestamp.init))
+        XCTAssertEqual(disputes, [1, 2])
+        XCTAssertEqual(try XCTUnwrap(result.sample(at: 1)?.bounds?.x), 41, accuracy: 0.001)
+        XCTAssertEqual(result.sample(at: 2)?.state, .lost)
+        XCTAssertEqual(result.recoveredCount, 1)
+    }
+
+    func testExportJobOnlyReaches100AtDelivery() {
+        let partial = ExportProgress(fraction: 0.5, stage: .rendering).duringJob(1, of: 2)
+        XCTAssertEqual(partial.percentage, 74)
+        XCTAssertEqual(ExportProgress.completed.duringJob(1, of: 2).percentage, 99)
+        XCTAssertEqual(ExportProgress.completed.percentage, 100)
+    }
+
     func testSubjectPointArrivesAtBothScreenTargetsUnderManualZoom() async throws {
         let samples = (0...10).map { index in
             sample(index: index, time: CMTime(value: Int64(index), timescale: 10), x: 45 + CGFloat(index))

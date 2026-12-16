@@ -28,6 +28,7 @@ struct CinematicEdit: Codable, Equatable {
                         framing: StabilizationFraming, frames frameRange: ClosedRange<Int>? = nil,
                         engine: CinematicTracker = .openCV, autoRecover: Bool = false,
                         pipeline: TrackingAnalysisPipeline? = nil,
+                        checkpointSource: (directory: URL, source: URL)? = nil,
                         engineProgress: @MainActor (CinematicTracker) -> Void = { _ in },
                         progress: @MainActor (Stage, TrackingProgress) -> Void) async throws -> (Self, TrackingPreview?) {
         let frames = frameRange ?? 0...(clip.frames.timestamps.count - 1)
@@ -48,8 +49,12 @@ struct CinematicEdit: Codable, Equatable {
             let tracked: TrackingResult
             let used: CinematicTracker
             if let pipeline {
+                let checkpoint = try checkpointSource.map {
+                    try TrackingAnalysisCheckpoint(directory: $0.directory, source: $0.source,
+                        metadata: clip.metadata, selection: target, frames: startFrame...frames.upperBound, recover: autoRecover)
+                }
                 let (combined, selected, report) = try await pipeline.analyze(clip: clip, frames: startFrame...frames.upperBound,
-                    selection: target, autoRecover: autoRecover) { backend, value in
+                    selection: target, autoRecover: autoRecover, checkpoint: checkpoint) { backend, value in
                     engineProgress(backend)
                     progress(.subject, value)
                 }

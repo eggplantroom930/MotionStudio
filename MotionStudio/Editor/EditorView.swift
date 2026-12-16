@@ -30,6 +30,7 @@ struct EditorView: View {
     @State private var photoSelection: PhotosPickerItem?
     @State private var exporting = false
     @State private var document: TrackingDocument?
+    @State private var editingAnalysisPreset = false
     @State private var fullscreen = false
     @State private var editingPhoto = false
     @State private var editingIdentity = false
@@ -746,10 +747,16 @@ struct EditorView: View {
                     }
                 }
                 Toggle("추론 시간 제한 해제", isOn: $model.unlimitedAnalysis)
+                Toggle("완료한 모델 분석 저장 및 재사용", isOn: $model.reuseAnalysisPasses)
+                    .disabled(model.currentProject == nil)
+                Button("분석 프리셋 관리", systemImage: "square.and.arrow.up.on.square") {
+                    editingAnalysisPreset = true
+                }
                 Text("포인트 모델은 고정 입력 크기로 동작합니다. 분석용 픽셀과 최종 출력 해상도는 별도로 관리합니다.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             .disabled(model.isBusy)
+            .sheet(isPresented: $editingAnalysisPreset) { AnalysisPresetView(model: model) }
             if !model.cinematicPipeline.missing.isEmpty {
                 Text("설치 필요 · " + model.cinematicPipeline.missing.map(\.title).joined(separator: ", "))
                     .font(.caption).foregroundStyle(.orange)
@@ -763,7 +770,8 @@ struct EditorView: View {
                 if let report = edit.analysisReport {
                     DisclosureGroup("모델 비교 · \(report.method.title)") {
                         ForEach(report.measurements) { measurement in
-                            detail(measurement.engine.title, "\(measurement.tracked) 프레임 · \(measurement.seconds.formatted(.number.precision(.fractionLength(1))))초")
+                            let suffix = measurement.reused == true ? " · 복원" : ""
+                            detail(measurement.engine.title, "\(measurement.tracked) 프레임 · \(measurement.seconds.formatted(.number.precision(.fractionLength(1))))초" + suffix)
                         }
                         detail("결과 불일치", "\(report.disputedFrames.count) 프레임")
                         if let first = report.disputedFrames.first(where: { $0 > model.frameIndex }) ?? report.disputedFrames.first {

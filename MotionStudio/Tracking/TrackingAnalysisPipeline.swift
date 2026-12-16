@@ -1,6 +1,6 @@
 import AVFoundation
 
-enum AnalysisQuality: String, CaseIterable, Identifiable {
+enum AnalysisQuality: String, Codable, CaseIterable, Identifiable {
     case ultraFast, fast, balanced, high, ultra, extreme, research, custom
 
     var id: Self { self }
@@ -29,6 +29,21 @@ enum AnalysisQuality: String, CaseIterable, Identifiable {
         case .research: [.coTracker3, .tapir, .tapirStandard, .raftLarge, .openCVXFeat]
         case .custom: []
         }
+    }
+}
+
+struct TrackingPipelinePreset: Codable, Equatable {
+    var version = 1
+    let quality: AnalysisQuality
+    let primary: CinematicTracker
+    let secondary: [CinematicTracker]
+    let fusion: TrackingFusion
+    let unlimited: Bool
+    let reusePasses: Bool
+
+    var isValid: Bool {
+        version == 1 && Set([primary] + secondary).count == secondary.count + 1
+            && secondary.allSatisfy { $0 != .highest } && (primary != .highest || secondary.isEmpty)
     }
 }
 
@@ -63,6 +78,7 @@ struct TrackingAnalysisPipeline {
     var missing: [CinematicTracker] { engines.filter { !CinematicTracker.available.contains($0) } }
 
     func analyze(clip: VideoClip, frames: ClosedRange<Int>, selection: SubjectSelection, autoRecover: Bool,
+                 checkpoint: TrackingAnalysisCheckpoint? = nil,
                  progress: @MainActor (CinematicTracker, TrackingProgress) -> Void) async throws -> (TrackingResult, CinematicTracker, Report?) {
         let unavailable = missing
         guard unavailable.isEmpty else { throw PipelineError.missing(unavailable) }
@@ -71,6 +87,15 @@ struct TrackingAnalysisPipeline {
         var used: CinematicTracker = .highest
         for (index, engine) in engines.enumerated() {
             try Task.checkCancellation()
+            if let recovered = checkpoint?.load(engine) {
+                used = recovered.engine
+                results.append(recovered.result)
+                measurements.append(.init(engine: recovered.engine, seconds: recovered.seconds,
+                                          tracked: recovered.result.samples.filter { $0.state == .tracked }.count, reused: true))
+                await progress(used, .init(processed: (index + 1) * frames.count, total: engines.count * frames.count,
+                                           detail: "저장된 모델 분석 복원 · \(index + 1)/\(engines.count)"))
+                continue
+            }
             guard ProcessInfo.processInfo.thermalState != .critical else { throw PipelineError.thermal }
             let start = ContinuousClock.now
             let (result, actual) = try await CinematicTracker.analyze(clip: clip, start: frames.lowerBound, end: frames.upperBound,
@@ -82,7 +107,9 @@ struct TrackingAnalysisPipeline {
             used = actual
             results.append(result)
             let elapsed = start.duration(to: .now).components
-            measurements.append(.init(engine: actual, seconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18,
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            try checkpoint?.save(.init(result: result, engine: actual, seconds: seconds), for: engine)
+            measurements.append(.init(engine: actual, seconds: seconds,
                                       tracked: result.samples.filter { $0.state == .tracked }.count))
         }
         guard let result = results.first else { throw TrackingBackendError.unavailable }
@@ -97,6 +124,7 @@ struct TrackingAnalysisPipeline {
             let engine: CinematicTracker
             let seconds: Double
             let tracked: Int
+            var reused: Bool? = nil
             var id: CinematicTracker { engine }
         }
 
