@@ -98,8 +98,11 @@ jobs:
       - name: Check requested optical flow models
         if: inputs.with_flow_ai
         run: |
-          test -s build/ai-models/raft-small.onnx
-          test -s build/ai-models/raft-large.onnx
+          set -euo pipefail
+          for model in raft-small raft-large; do
+            sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model_sha256"])' "build/ai-models/$model.json")"
+            printf '%s  %s\n' "$sha" "build/ai-models/$model.onnx" | shasum -a 256 -c -
+          done
       - name: Fetch ONNX Runtime for iPadOS
         run: scripts/ai/fetch-runtime.sh
       - name: Resolve native build tools

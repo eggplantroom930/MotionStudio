@@ -223,6 +223,9 @@ struct PrivacyModelManager: View {
                     }
                     #endif
                 }
+                Section("모델 연구") {
+                    NavigationLink("연구 후보와 지원 상태") { ResearchModelCatalog() }
+                }
                 Section("이 iPad에서 벤치마크") {
                     Picker("시험 해상도", selection: $benchmarkSize) {
                         ForEach(BenchmarkSize.allCases.filter { $0 != .source || clip != nil }) { Text($0.rawValue).tag($0) }

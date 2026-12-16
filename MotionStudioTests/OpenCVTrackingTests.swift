@@ -35,7 +35,8 @@ final class OpenCVTrackingTests: XCTestCase {
             XCTAssertEqual(result.samples.dropFirst().filter { $0.state == .tracked }.count, 4)
             let seed = try XCTUnwrap(result.samples.first?.bounds?.rect)
             let last = try XCTUnwrap(result.samples.last?.bounds?.rect)
-            XCTAssertGreaterThan(last.midX, seed.midX + 4)
+            let error = hypot(last.midX - seed.midX - 4 * 1.35, last.midY - seed.midY - 4 * 0.73)
+            XCTAssertLessThan(error, 3.5, engine.title)
             print("\(used.title) · four decoded frame pairs · \(started.duration(to: .now))")
         }
     }
