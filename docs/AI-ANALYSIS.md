@@ -1,4 +1,4 @@
-# MotionStudio 2.12 AI 분석
+# MotionStudio 2.12.1 AI 분석
 
 ## 실행과 설치
 
@@ -11,17 +11,30 @@
 | --- | --- | --- |
 | RAFT Small | ONNX Runtime CPU FP32, 256 × 256 RGB, 프레임 쌍당 12회 반복 | 4,256,773 B, 선택 설치 또는 테스트 IPA에 포함 |
 | RAFT Large | ONNX Runtime CPU FP32, 256 × 256 RGB, 프레임 쌍당 16회 반복 | 21,470,844 B, 선택 설치 또는 테스트 IPA에 포함 |
-| CoTracker3 Offline | 공식 Meta `scaled_offline.pth`, 16프레임에 대해 양쪽 시간 문맥 사용 | 기존 선택 포함 |
+| CoTracker3 Offline 16 | 공식 Meta `scaled_offline.pth`, 16프레임에 대해 양쪽 시간 문맥 사용 | 기존 선택 포함 |
+| CoTracker3 Offline 32 | 같은 Meta 체크포인트로 변환한 별도 32프레임 ONNX, 긴 시간 문맥 사용 | `with_long_ai`를 켠 IPA에 포함 |
 | 표준 TAPIR, BootsTAPIR v2, Online BootsTAPIR | 세 모델의 각 공식 가중치 사용, 16프레임 구간 | 기존 선택 포함 |
 | XFeat | OpenCV 추적의 외형 기반 재탐색 | 기본 IPA에 포함 |
 | YOLOv9-T 256/384/416/512/640, YOLOv9-S 608 | 번호판 검출, 모델별 가중치 | 기존 앱 내 다운로드 |
 | YuNet | 얼굴 검출 | 기존 앱 내 다운로드 |
 
-Level 1은 OpenCV 고속 LK, Level 2는 OpenCV 고정밀, Level 3은 OpenCV 입체 피사체 추적, Level 4는 CoTracker3 Offline을 실행한다. Level 5는 CoTracker3 Offline과 표준 TAPIR을, Level 6은 CoTracker3 Offline·BootsTAPIR v2·RAFT Large를, Level 7은 Level 6에 표준 TAPIR과 XFeat 복귀 추적을 더해 실행한다. 필요한 모델이 없으면 화면에 모델명을 표시하고 실행을 비활성화한다.
+Level 1은 OpenCV 고속 LK, Level 2는 OpenCV 고정밀, Level 3은 OpenCV 입체 피사체 추적, Level 4는 CoTracker3 Offline 16을 실행한다. Level 5는 CoTracker3 Offline 16과 표준 TAPIR을, Level 6은 CoTracker3 Offline 16·BootsTAPIR v2·RAFT Large를 실행한다. Level 7은 CoTracker3 Offline 32·BootsTAPIR v2·표준 TAPIR·RAFT Large·XFeat 복귀 추적을 실행한다. 필요한 모델이 없으면 화면에 모델명을 표시하고 실행을 비활성화한다.
+
+16프레임판과 32프레임판은 같은 공식 가중치를 사용하며 입력 문맥 길이가 다르다. 둘 다 구간을 겹쳐서 분석한다. 32프레임판의 영상 입력 버퍼는 24MiB다. ORT 중간 텐서와 모델 메모리는 별도로 사용된다. 32프레임판 설치에도 [CoTracker3 비상업용 가중치 조건](../ThirdParty/CoTracker-LICENSE.md)이 적용된다.
+
+| CoTracker3 Offline Linux 결과 | 16프레임 | 32프레임 |
+| --- | ---: | ---: |
+| 변환된 ONNX | 104,349,151 B | 104,392,351 B |
+| 합성 이동 중앙 오차 | 0.351 px | 0.372 px |
+| 잠시 가린 뒤 중앙 오차 | 0.399 px | 0.423 px |
+| 합성 이동 추론 1회 | 5.44초 | 8.84초 |
+| 변환과 검증 프로세스 최대 RSS | 1.99 GiB | 3.46 GiB |
+
+두 모델에 입력한 영상 길이가 다르므로 실제 영상에서의 성능 비교에는 별도 평가가 필요하다. 32프레임 변환에서 공식 PyTorch 대비 최대 좌표 차이는 0.000046px이었다. [16프레임 모델 검증](https://github.com/eggplantroom930/MotionStudio/actions/runs/49792465656/job/153403313061) · [32프레임 모델 검증](https://github.com/eggplantroom930/MotionStudio/actions/runs/49792465656/job/153403313772)
 
 RAFT는 두 프레임만 유지한다. 피사체 내부 9개 지점의 서브픽셀 이동을 읽고 역방향 이동과 합이 크게 어긋나는 점을 제거한다. 강건한 유사 변환으로 위치·회전·크기 변화를 추정하고 원본 인코딩 좌표와 PTS로 저장한다. 단독 RAFT에서 충분한 대응점을 얻지 못하면 실패로 표시한다. 장기 재식별에는 기존 XFeat 또는 다른 시계열 추적을 사용할 수 있다.
 
-복합 실행은 한 번에 한 모델을 메모리에 올린다. 후보의 위치·크기를 확인해 지지하는 결과를 선택하고 가중 평균, 중앙 후보 또는 순서 우선 방식으로 결합한다. 합의가 부족한 프레임은 누락으로 기록한다. 비교 화면에 추적 프레임 수, 모델별 시간과 불일치 프레임 이동 기능을 표시한다. 기존 카메라·배경 안정화와 최종 렌더러를 통해 결합 결과를 사용한다. 저장을 켜면 완료된 모델의 좌표만 프로젝트에 저장한다. 중단 시 실행 중이었던 모델부터 다시 계산한다.
+복합 실행은 한 번에 한 모델을 메모리에 올린다. 후보의 위치·크기를 확인해 지지하는 결과를 선택하고 가중 평균, 중앙 후보 또는 순서 우선 방식으로 결합한다. 합의가 부족한 프레임은 누락으로 기록한다. 비교 화면에 추적 프레임 수, 모델별 시간, 불일치 프레임 이동 기능을 표시한다. X·Y 위치와 신뢰도 그래프의 점을 탭하면 원본 프레임으로 이동한다. 그래프에 모델당 약 120개 점을 저장한다. 기존 카메라·배경 안정화와 최종 렌더러를 통해 결합 결과를 사용한다. 저장을 켜면 완료된 모델의 좌표만 프로젝트에 저장한다. 중단 시 실행 중이었던 모델부터 다시 계산한다.
 
 ## RAFT 재현 및 검증
 
@@ -50,11 +63,11 @@ python scripts/ai/export-raft.py raft-large --weights raft_large_C_T_SKHT_V2-ff5
 | C++ 브리지 첫 정방향 추론, ONNX Runtime 1.24.2 | 0.553초 | 1.479초 |
 | C++ 브리지 첫 추론 프로세스 최대 RSS | 87 MiB | 127 MiB |
 
-두 시험은 합성 정답을 사용했다. iPad M1의 속도·메모리·발열 및 실제 차량 영상 정확도는 별도 실측이 필요하다.
+두 시험은 합성 정답을 사용했다. 같은 5프레임에서 기존 OpenCV 고정밀의 최종 중심 오차는 0.04 원본 px였고, Linux 네이티브 경로에서 0.15초가 걸렸다. 이 짧은 영상에서는 기존 OpenCV 결과가 더 정확했다. iPad M1의 속도·메모리·발열 및 실제 차량 영상 정확도는 별도 실측이 필요하다.
 
 ## 지원 상태와 남은 검증
 
-앱의 **AI 모델 관리 → 연구 후보와 지원 상태**에 사용자가 요청한 모델군을 등록했다. 후보는 실행 선택기에서 제외한다. 모델별 체크포인트·라이선스가 아직 검증되지 않은 경우 배포하지 않는다.
+앱의 **AI 모델 관리 → 연구 후보와 지원 상태**에 사용자가 요청한 모델군을 등록했다. 후보는 실행 선택기에서 제외한다. 확인한 공식 저장소, 코드 라이선스와 각 분야의 기술적 검증 범위를 [모델 후보 조사](AI-CANDIDATES.md)에 기록했다.
 
 | 확인한 upstream | 확인 내용 및 현재 제한 |
 | --- | --- |
