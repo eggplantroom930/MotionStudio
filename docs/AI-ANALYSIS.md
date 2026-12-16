@@ -58,7 +58,7 @@ python scripts/ai/export-raft.py raft-large --weights raft_large_C_T_SKHT_V2-ff5
 
 | 확인한 upstream | 확인 내용 및 현재 제한 |
 | --- | --- |
-| [TAPNext, BootsTAPNext, TAPNext++](https://github.com/google-deepmind/tapnet/tree/ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b) | 공식 README의 체크포인트와 Apache 2.0 코드·가중치 표시를 확인했다. TAPNext++ 다운로드는 Cloud HTTP 403으로 차단됐다. iPad 추론에는 재귀 상태의 변환과 검증이 필요하다. |
+| [TAPNext, BootsTAPNext, TAPNext++](https://github.com/google-deepmind/tapnet/tree/ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b) | 공식 README의 체크포인트와 Apache 2.0 코드·가중치 표시를 확인했다. Cloud 직접 요청은 HTTP 403이었고 GitHub Actions에서 TAPNext++ 256의 공식 가중치와 영상 추론을 확인했다. iPad 추론에는 순환 상태 변환과 검증이 필요하다. |
 | [CoTracker3 Online](https://github.com/facebookresearch/co-tracker/tree/82e02e8029753ad4ef13cf06be7f4fc5facdda4d) | 별도 `scaled_online.pth` 및 모델 코드가 공개됐다. Hugging Face 직접 요청은 Cloud HTTP 403이었다. 이어지는 구간 사이의 온라인 상태 전달을 구현해야 한다. |
 | [SAM 2.1](https://github.com/facebookresearch/sam2/tree/2b90b9f5ceec907a1c18123530e92e794ad901a4) | Tiny의 CPU 영상 추론과 실험적 ONNX 그래프는 이전 연구에서 검증했다. iPad에서 여러 그래프의 상태 전달과 마스크 렌더러 연동이 남아 있다. Small·Base+·Large의 앱 변환은 진행하지 않았다. |
 | [SAM 3 및 SAM 3.1](https://github.com/facebookresearch/sam3) | 공식 SAM 3.1 Object Multiplex 릴리스, SAM License 및 가중치 접근 승인을 확인했다. 앱에서 다운로드·추론할 수 없다. |
@@ -66,3 +66,7 @@ python scripts/ai/export-raft.py raft-large --weights raft_large_C_T_SKHT_V2-ff5
 | 다른 등록 후보 | 모델별 포팅 및 검증을 시작하지 않았다. 마스크 상태, 3D 위치/깊이와 보정값, 프레임 보간이나 영상 복원에 필요한 입출력 의미가 기존 추적 경로와 다르다. |
 
 이번 버전에는 RTX 외부 서버 연결, 3D 카메라 솔브, AI 보간, AI 영상 복원, RAFT 기반 배경 움직임 추정이 포함되어 있지 않다. 재개는 모델 단계 단위이며 앱 종료 시 실행 중인 추론의 내부 상태를 저장하지 않는다. 6000 × 4000 내보내기와 10비트/HDR의 신규 기기 검증은 진행하지 않았다. 기존 지원 범위는 [README](../README.md)에 기록했다.
+
+### TAPNext++ 256 PyTorch 연구 시험
+
+공식 파일은 2,532,282,370바이트였다. GitHub Actions Linux에서 순환 상태를 유지하며 합성 영상 12프레임과 세 지점을 추적했다. 중앙 위치 오차는 0.163px, 첫 프레임은 2.236초, 다음 프레임 평균은 1.984초, 프로세스 최대 RSS는 약 3.63GiB였다. `scripts/ai/verify-tapnextpp.py`는 CUDA를 지원하는 Linux PyTorch 환경에서 `--device cuda`를 받을 수 있다. CUDA 실측과 앱 연결은 진행하지 않았다. [CPU 실행 로그](https://github.com/eggplantroom930/MotionStudio/actions/runs/49758382559/job/153286832585)
