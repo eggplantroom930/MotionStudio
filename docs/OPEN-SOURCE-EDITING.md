@@ -14,6 +14,10 @@
 
 **시네마틱**에서 최대 확대가 자동 크롭 한도를 정합니다. 일반 보정의 확대는 직접 지정합니다. 모션 블러는 추적한 물체 또는 카메라의 공통 변위를 사용한 방향 효과입니다. 가림을 먼저 합성하고 장면 경계를 건너뛰지 않습니다.
 
+**설치**에는 iPadOS 17 이상이 필요합니다. GitHub ZIP을 풀어 `MotionStudio.ipa`를 SideStore에서 선택합니다. 전체 모델판에는 CoTracker3와 TAPIR 계열 가중치가 함께 들어갑니다. [경량판 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49737837198/artifacts/16969934433) · [전체 모델판 ZIP](https://github.com/eggplantroom930/MotionStudio/actions/runs/49737833775/artifacts/16971790533)
+
+macOS의 테스트 66개와 iPad 시뮬레이터의 테스트 69개가 통과했습니다. 시뮬레이터에서 포인트 모델 4종의 영상 추론과 컷 이름·삭제의 실행 취소·다시 실행을 검증했습니다. iPad Pro M1 실기기 설치·제스처·성능은 미검증입니다. [빌드와 테스트 로그](https://github.com/eggplantroom930/MotionStudio/actions/runs/49737833775/job/153220087126)
+
 ## 모델별 대략적인 부하
 
 부하 등급은 분석 크기, 입력 프레임 수, 가중치 크기와 연산 방식을 기준으로 정했습니다. 가중치 크기는 런타임 메모리와 별개이며 iPad Pro M1의 실측 FPS나 최대 메모리를 뜻하지 않습니다.
