@@ -5,7 +5,7 @@ import argparse
 from itertools import combinations
 import json
 from pathlib import Path
-import av
+import cv2
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
@@ -36,8 +36,17 @@ def main():
     parser.add_argument("model", type=Path)
     parser.add_argument("video", type=Path)
     args = parser.parse_args()
-    with av.open(str(args.video)) as fixture:
-        video = np.stack([frame.to_ndarray(format="rgb24") for frame in fixture.decode(video=0)][:25])
+    fixture = cv2.VideoCapture(str(args.video))
+    decoded = []
+    try:
+        for _ in range(25):
+            ok, frame = fixture.read()
+            if not ok:
+                raise ValueError("The test video ended before frame 25")
+            decoded.append(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    finally:
+        fixture.release()
+    video = np.stack(decoded)
     assert video.shape == (25, 208, 320, 3)
     source = np.array([[76 + 92*x, 50 + 76*y] for y in (0.22, 0.5, 0.78) for x in (0.22, 0.5, 0.78)])
     config = ort.SessionOptions()
