@@ -23,6 +23,10 @@ targets:
         buildPhase: resources
       - path: ThirdParty/CoTracker-LICENSE.md
         buildPhase: resources
+      - path: ThirdParty/RAFT-LICENSE.txt
+        buildPhase: resources
+      - path: ThirdParty/TorchVision-LICENSE.txt
+        buildPhase: resources
     dependencies:
       - framework: build/ai-runtime/onnxruntime.xcframework
         embed: false

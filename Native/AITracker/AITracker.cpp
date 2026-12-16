@@ -68,11 +68,57 @@ int32_t ms_ai_run(MSAITracker *tracker, float *video, float *queries, float *coo
         return 1;
     } catch (...) { return 0; }
 }
+
+struct MSOpticalFlow {
+    explicit MSOpticalFlow(const char *path) : session(environment(), path, options()) {}
+    Ort::Session session;
+    Ort::RunOptions run;
+};
+
+MSOpticalFlow *ms_flow_open(const char *path) {
+    if (!path) return nullptr;
+    try { return new MSOpticalFlow(path); }
+    catch (...) { return nullptr; }
+}
+
+void ms_flow_close(MSOpticalFlow *flow) { delete flow; }
+
+void ms_flow_stop(MSOpticalFlow *flow) {
+    if (flow) {
+        try { flow->run.SetTerminate(); }
+        catch (...) { }
+    }
+}
+
+int32_t ms_flow_run(MSOpticalFlow *flow, float *first, float *second, float *vectors) {
+    if (!flow || !first || !second || !vectors) return 0;
+    try {
+        const auto cpu = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+        constexpr std::array<int64_t, 4> inputShape{1, 3, edge, edge};
+        const std::array<Ort::Value, 2> inputs{
+            Ort::Value::CreateTensor<float>(cpu, first, 3 * edge * edge, inputShape.data(), inputShape.size()),
+            Ort::Value::CreateTensor<float>(cpu, second, 3 * edge * edge, inputShape.data(), inputShape.size()),
+        };
+        constexpr std::array<const char *, 2> inputNames{"first", "second"};
+        constexpr std::array<const char *, 1> outputNames{"flow"};
+        const auto outputs = flow->session.Run(flow->run, inputNames.data(), inputs.data(), inputs.size(),
+                                               outputNames.data(), outputNames.size());
+        const auto shape = outputs[0].GetTensorTypeAndShapeInfo();
+        if (shape.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+            shape.GetShape() != std::vector<int64_t>{1, 2, edge, edge}) return 0;
+        std::copy_n(outputs[0].GetTensorData<float>(), 2 * edge * edge, vectors);
+        return 1;
+    } catch (...) { return 0; }
+}
 #else
 MSAITracker *ms_ai_open(const char *) { return nullptr; }
 void ms_ai_close(MSAITracker *) { }
 void ms_ai_stop(MSAITracker *) { }
 int32_t ms_ai_run(MSAITracker *, float *, float *, float *, float *) { return 0; }
+MSOpticalFlow *ms_flow_open(const char *) { return nullptr; }
+void ms_flow_close(MSOpticalFlow *) {}
+void ms_flow_stop(MSOpticalFlow *) {}
+int32_t ms_flow_run(MSOpticalFlow *, float *, float *, float *) { return 0; }
 #endif
 
 #if defined(MS_AI_ONNX)

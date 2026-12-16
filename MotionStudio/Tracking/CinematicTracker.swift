@@ -2,6 +2,7 @@ import AVFoundation
 
 enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
     case highest, openCVFast, openCV, openCVSpatial, openCVXFeat, coTracker3, tapir, tapirStandard, tapirOnlineBoots
+    case raftSmall, raftLarge
     var id: Self { self }
 
     var title: String {
@@ -11,10 +12,12 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         case .openCV: "OpenCV 고정밀"
         case .openCVSpatial: "OpenCV 입체 물체 · 자세 변화"
         case .openCVXFeat: "입체 물체 · XFeat 복귀 모델"
-        case .coTracker3: "CoTracker3"
+        case .coTracker3: "CoTracker3 Offline · 16프레임 구간"
         case .tapir: "TAPIR (BootsTAPIR v2)"
         case .tapirStandard: "표준 TAPIR"
         case .tapirOnlineBoots: "Online BootsTAPIR · 구간 분석"
+        case .raftSmall: "RAFT Small · 양방향 Optical Flow"
+        case .raftLarge: "RAFT Large · 양방향 Optical Flow"
         }
     }
 
@@ -26,8 +29,8 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         case .openCV: load = "2 · 균형"
         case .openCVSpatial, .openCVXFeat: load = "3 · 보통"
         case .tapirStandard: load = "4 · 무거움"
-        case .coTracker3: load = "5 · 고부하"
-        case .tapir, .tapirOnlineBoots: load = "6 · 매우 무거움"
+        case .coTracker3, .raftSmall: load = "5 · 고부하"
+        case .tapir, .tapirOnlineBoots, .raftLarge: load = "6 · 매우 무거움"
         }
         return "\(title) · \(load)"
     }
@@ -38,30 +41,37 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
         case .tapir: "tapir"
         case .tapirStandard: "tapir-standard"
         case .tapirOnlineBoots: "tapir-online-boots"
+        case .raftSmall: "raft-small"
+        case .raftLarge: "raft-large"
         default: nil
         }
     }
 
     static let pointModels: [Self] = [.coTracker3, .tapir, .tapirStandard, .tapirOnlineBoots]
+    static let flowModels: [Self] = [.raftSmall, .raftLarge]
 
     static var available: [Self] {
         let classical: [Self] = [.highest, .openCVFast, .openCV, .openCVSpatial]
         #if MOTIONSTUDIO_AI
         let recovery: [Self] = TrackingMode.xfeatURL != nil ? [.openCVXFeat] : []
-        return classical + recovery + pointModels.filter { $0.modelURL != nil }
+        return classical + recovery + (pointModels + flowModels).filter { $0.modelURL != nil }
         #else
         return classical
         #endif
     }
 
-    var modelURL: URL? { modelName.flatMap { Bundle.main.url(forResource: $0, withExtension: "onnx") } }
+    var modelURL: URL? {
+        guard let modelName else { return nil }
+        return Bundle.main.url(forResource: modelName, withExtension: "onnx") ?? OptionalTrackingModels.installedURL(for: self)
+    }
 
     static func analyze(clip: VideoClip, start: Int, end: Int, selection: SubjectSelection, requested: Self, autoRecover: Bool = false,
+                        timeLimit: Int? = 90,
                         progress: @MainActor (Self, TrackingProgress) -> Void) async throws -> (TrackingResult, Self) {
         #if MOTIONSTUDIO_AI
         if requested.modelName != nil {
             return (try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection,
-                                                         engine: requested, autoRecover: autoRecover) {
+                                                         engine: requested, autoRecover: autoRecover, timeLimit: timeLimit) {
                 progress(requested, $0)
             }, requested)
         }
@@ -101,7 +111,7 @@ enum CinematicTracker: String, Codable, CaseIterable, Identifiable {
                 try Task.checkCancellation()
                 do {
                     let alternative = try await AIPointTrackingEngine.track(clip: clip, frames: start...end, selection: selection,
-                                                                           engine: candidate, autoRecover: autoRecover) {
+                                                                           engine: candidate, autoRecover: autoRecover, timeLimit: timeLimit) {
                         progress(candidate, $0)
                     }
                     if improves(alternative, on: best) { best = alternative; engine = candidate }

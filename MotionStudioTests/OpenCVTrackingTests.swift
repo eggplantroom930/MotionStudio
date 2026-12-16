@@ -20,6 +20,25 @@ final class OpenCVTrackingTests: XCTestCase {
             XCTAssertEqual(result.samples.last?.frameIndex, 12, engine.title)
         }
     }
+
+    func testBundledRAFTModelsTrackAVFoundationFrames() async throws {
+        let clip = try await openFixture("opencv-motion")
+        let selection = SubjectSelection(shape: .rectangle, bounds: seedRegion)
+        let engines = CinematicTracker.flowModels.filter { $0.modelURL != nil }
+        guard !engines.isEmpty else { throw XCTSkip("This build did not package RAFT checkpoints.") }
+        for engine in engines {
+            let started = ContinuousClock.now
+            let (result, used) = try await CinematicTracker.analyze(clip: clip, start: 0, end: 4, selection: selection,
+                                                                   requested: engine) { _, _ in }
+            XCTAssertEqual(used, engine)
+            XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.prefix(5).map(MediaTimestamp.init))
+            XCTAssertEqual(result.samples.dropFirst().filter { $0.state == .tracked }.count, 4)
+            let seed = try XCTUnwrap(result.samples.first?.bounds?.rect)
+            let last = try XCTUnwrap(result.samples.last?.bounds?.rect)
+            XCTAssertGreaterThan(last.midX, seed.midX + 4)
+            print("\(used.title) · four decoded frame pairs · \(started.duration(to: .now))")
+        }
+    }
     #endif
 
     private struct Measurement: Codable {

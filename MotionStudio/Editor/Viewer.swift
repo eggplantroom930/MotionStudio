@@ -93,14 +93,14 @@ struct Viewer: View {
                         }
                         if !clean && !comparing && cinematic == nil && camera == nil && (model.pointPicker != nil || model.framing.placement != .original) {
                             if let subject = trackingFrame?.subjectPoint {
-                                marker("scope", at: transform.visiblePoint(for: subject), in: size, color: .yellow)
+                                marker("scope", at: transform.visiblePoint(for: subject), in: size, color: .yellow, zoom: transform.zoom)
                             }
                             if let target = trackingFrame?.destination, model.framing.placement != .original {
-                                marker("plus.circle", at: target, in: size, color: EditorPalette.accent)
+                                marker("plus.circle", at: target, in: size, color: EditorPalette.accent, zoom: transform.zoom)
                             }
                         }
                         if let dragPoint, !inspecting {
-                            marker("plus.viewfinder", at: dragPoint, in: size, color: .white)
+                            marker("plus.viewfinder", at: dragPoint, in: size, color: .white, zoom: transform.zoom)
                         }
                         if model.canSelect, privacyTools, !clean, !comparing {
                             PrivacyCanvas(objects: model.privacyObjects, frame: model.frameIndex, selection: model.privacySelection,
@@ -186,9 +186,9 @@ struct Viewer: View {
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(EditorPalette.line).allowsHitTesting(false) }
     }
 
-    private func marker(_ icon: String, at point: CGPoint, in size: CGSize, color: Color) -> some View {
+    private func marker(_ icon: String, at point: CGPoint, in size: CGSize, color: Color, zoom: CGFloat) -> some View {
         Image(systemName: icon)
-            .font(.system(size: 21, weight: .semibold))
+            .font(.system(size: 21 * zoom, weight: .semibold))
             .foregroundStyle(color)
             .shadow(color: .black, radius: 2)
             .position(x: point.x * size.width, y: point.y * size.height)

@@ -32,7 +32,7 @@ final class EditorModel: ObservableObject {
     private var privacyControl: PrivacyAnalysisControl?
     @Published var plateCover: PlateCover = .mosaic { didSet { scheduleProjectSave() } }
     @Published private(set) var isSavingMovie = false
-    @Published private(set) var movieProgress: TrackingProgress?
+    @Published private(set) var movieProgress: ExportProgress?
     @Published private(set) var movieDelivery: MovieDelivery?
     @Published private(set) var isImporting = false
     @Published private(set) var isPlaying = false
@@ -87,6 +87,10 @@ final class EditorModel: ObservableObject {
     @Published private(set) var cinematicStage: CinematicEdit.Stage?
     @Published private(set) var cinematicAnalyzingEngine: CinematicTracker?
     @Published var cinematicEngine: CinematicTracker = CinematicTracker.available.first ?? .openCV
+    @Published var analysisQuality: AnalysisQuality = .custom
+    @Published var analysisStages: [CinematicTracker] = []
+    @Published var trackingFusion: TrackingFusion = .confidence
+    @Published var unlimitedAnalysis = false
     @Published var isCinematicEnabled = false { didSet { scheduleProjectSave() } }
     @Published var cinematicZoomLimit = CinematicPlan.defaultLimit { didSet { scheduleProjectSave() } }
     @Published var cinematicSpeedEnabled = true { didSet { scheduleProjectSave() } }
@@ -204,6 +208,12 @@ final class EditorModel: ObservableObject {
     private var speedSubject: TrackingPreview? { speedPreview ?? playbackSubject }
     var canBalanceSpeed: Bool { speedSubject?.canBalanceApproach(in: speedAnalysisMode) == true }
     var activeSpeedEngines: [CinematicTracker] { CinematicTracker.available.filter { $0 != .highest } }
+
+    var cinematicPipeline: TrackingAnalysisPipeline {
+        let timeLimit = unlimitedAnalysis ? nil : 90
+        let engines = analysisQuality == .custom ? [cinematicEngine] + analysisStages : analysisQuality.engines
+        return .init(engines: engines, fusion: trackingFusion, timeLimit: timeLimit)
+    }
     var activeCameraMotion: CameraStabilization? { isCameraStabilizationEnabled && activeCinematicPlan == nil ? cameraMotion : nil }
     var effectiveLockStrength: Double { isSubjectLockEnabled && activeCameraMotion == nil && activeCinematicPlan == nil ? subjectLockStrength : 0 }
     var currentPreviewSpeed: Float { isPlaying ? playbackRate : (currentTime.map(approachRate(at:)) ?? 1) }
@@ -1413,6 +1423,7 @@ final class EditorModel: ObservableObject {
         let sourceTime = clip.frames.timestamps[seedIndex]
         let composition = framing
         let engine = cinematicEngine
+        let pipeline = analysisQuality == .custom && analysisStages.isEmpty && !unlimitedAnalysis ? nil : cinematicPipeline
         let recover = autoRecoverSubject
         let analysisFrames = currentCut == nil ? nil : kept
         cinematicStage = .subject
@@ -1426,6 +1437,7 @@ final class EditorModel: ObservableObject {
                 let (edit, motion) = try await CinematicEdit.analyze(clip: clip, startFrame: seedIndex, selection: seed,
                                                                    preview: image, requireSubject: manualTarget != nil,
                                                                    framing: composition, frames: analysisFrames, engine: engine, autoRecover: recover,
+                                                                   pipeline: pipeline,
                                                                    engineProgress: { self.cinematicAnalyzingEngine = $0 }) { stage, progress in
                     self.cinematicStage = stage
                     self.cinematicProgress = progress
@@ -1902,7 +1914,7 @@ final class EditorModel: ObservableObject {
         } else {
             jobs = [(cuts.firstIndex { $0.id == activeCutID }.map { $0 + 1 }, nil)]
         }
-        movieProgress = allCuts ? TrackingProgress(processed: 0, total: jobs.count) : nil
+        movieProgress = .initial
         status = allCuts ? "각 컷을 별도 영상으로 준비합니다." : "내보낼 영상을 준비하는 중입니다."
         let appearance = movieAppearance
         let trimmedRange = trim
@@ -1932,7 +1944,9 @@ final class EditorModel: ObservableObject {
                             } else { source = clip; look = appearance }
                             try await VideoPhotoExport.render(clip: source, appearance: look, colorPolicy: colorPolicy,
                                                               container: container, trim: job.cut?.trim ?? trimmedRange,
-                                                              to: delivery.urls[index])
+                                                              to: delivery.urls[index]) {
+                                self.movieProgress = $0.duringJob(index, of: jobs.count)
+                            }
                         } catch {
                             try Task.checkCancellation()
                             if let number = job.number {
@@ -1940,17 +1954,19 @@ final class EditorModel: ObservableObject {
                             }
                             throw error
                         }
-                        if allCuts { movieProgress = TrackingProgress(processed: index + 1, total: jobs.count) }
                     }
                 }
                 try Task.checkCancellation()
                 switch destination {
                 case .photos:
+                    movieProgress = .init(fraction: 0.99, stage: .saving)
                     try await PhotoLibrarySave.save(delivery.urls, type: .video)
-                    status = "사진 앱에 영상 \(delivery.urls.count)개를 저장했습니다."
+                    movieProgress = .completed
+                    status = "100% · 사진 앱에 영상 \(delivery.urls.count)개를 저장했습니다."
                 case .files:
+                    movieProgress = .completed
                     movieDelivery = delivery
-                    status = "파일을 저장할 위치를 선택하세요."
+                    status = "100% · 준비한 파일을 저장할 위치를 선택하세요."
                 }
             } catch is CancellationError {
                 status = "영상 저장을 취소했습니다."
@@ -1984,9 +2000,9 @@ final class EditorModel: ObservableObject {
         let selected = activeCutID
         let base = movieAppearance
         let name = currentProject?.name ?? clip.metadata.fileName
-        let total = sequence.cuts.count + 1
+        let total = streamCopy ? 1 : sequence.cuts.count + 1
         isSavingMovie = true
-        movieProgress = TrackingProgress(processed: 0, total: total)
+        movieProgress = .initial
         saveTask = Task {
             defer { isSavingMovie = false; movieProgress = nil; saveTask = nil }
             do {
@@ -2003,7 +2019,9 @@ final class EditorModel: ObservableObject {
                         if let intermediate = intermediates?.urls[index] {
                             let appearance = cut.id == selected ? base : try await exportAppearance(for: cut, clip: source, base: base)
                             try await VideoPhotoExport.render(clip: source, appearance: appearance, colorPolicy: colorPolicy,
-                                                              trim: cut.trim, to: intermediate)
+                                                              trim: cut.trim, to: intermediate) {
+                                self.movieProgress = $0.duringJob(index, of: total)
+                            }
                             pieces.append(.init(url: intermediate, gap: gap))
                         } else {
                             let frames = Array(source.frames.timestamps[cut.trim.indices(in: source.frames)])
@@ -2013,17 +2031,20 @@ final class EditorModel: ObservableObject {
                         try Task.checkCancellation()
                         throw CutExportError(number: index + 1, reason: error.localizedDescription)
                     }
-                    movieProgress = TrackingProgress(processed: index + 1, total: total)
                 }
-                try await SequenceMovieExport.assemble(pieces, tailGap: sequence.tailGap?.time ?? .zero, container: container, to: delivery.urls[0])
-                movieProgress = TrackingProgress(processed: total, total: total)
+                try await SequenceMovieExport.assemble(pieces, tailGap: sequence.tailGap?.time ?? .zero, container: container, to: delivery.urls[0]) {
+                    self.movieProgress = $0.duringJob(total - 1, of: total)
+                }
                 try Task.checkCancellation()
                 if destination == .photos {
+                    movieProgress = .init(fraction: 0.99, stage: .saving)
                     try await PhotoLibrarySave.save(delivery.urls, type: .video)
-                    status = "사진 앱에 전체 타임라인을 저장했습니다."
+                    movieProgress = .completed
+                    status = "100% · 사진 앱에 전체 타임라인을 저장했습니다."
                 } else {
+                    movieProgress = .completed
                     movieDelivery = delivery
-                    status = "전체 영상을 저장할 위치를 선택하세요."
+                    status = "100% · 준비한 전체 영상을 저장할 위치를 선택하세요."
                 }
                 withExtendedLifetime(intermediates) { }
             } catch is CancellationError { status = "내보내기를 취소했습니다." }
@@ -2037,18 +2058,20 @@ final class EditorModel: ObservableObject {
         var appearance = movieAppearance
         appearance.cadence = .source
         let currentTrim = trim
-        let total = keptFrames.count
         isSavingMovie = true
-        movieProgress = TrackingProgress(processed: 0, total: total)
+        movieProgress = .initial
         saveTask = Task {
             defer { isSavingMovie = false; movieProgress = nil; saveTask = nil }
             do {
                 let delivery = try MovieDelivery(framesFor: clip.metadata.fileName)
                 try await PNGFrameExport.render(clip: clip, appearance: appearance, trim: currentTrim,
-                                                colorPolicy: .rec709, to: delivery.urls[0]) { self.movieProgress = $0 }
+                                                colorPolicy: .rec709, to: delivery.urls[0]) {
+                    self.movieProgress = .init(fraction: 0.99 * Double($0.processed) / Double(max(1, $0.total)), stage: .rendering)
+                }
                 try Task.checkCancellation()
+                movieProgress = .completed
                 movieDelivery = delivery
-                status = "프레임 폴더를 저장할 위치를 선택하세요."
+                status = "100% · 준비한 프레임 폴더를 저장할 위치를 선택하세요."
             } catch is CancellationError { status = "PNG 저장을 취소했습니다." }
             catch { showError(error) }
         }

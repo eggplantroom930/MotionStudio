@@ -121,6 +121,8 @@ struct PrivacyModelManager: View {
     @State private var kind: PrivacyKind = .plate
     @State private var importing = false
     @State private var importModel: PrivacyModel?
+    @State private var importTrackingModel: CinematicTracker?
+    @State private var installingTrackingModel = false
     @State private var confirmation: PrivacyModel?
     @State private var benchmark: PrivacyModel?
     @State private var benchmarkSize: BenchmarkSize = .hd
@@ -187,6 +189,39 @@ struct PrivacyModelManager: View {
                             }
                         }
                     }
+                    #if MOTIONSTUDIO_AI
+                    ForEach(CinematicTracker.flowModels) { engine in
+                        Section(engine.title) {
+                            if let package = OptionalTrackingModels.package(for: engine) {
+                                let installed = engine.modelURL != nil
+                                LabeledContent("상태", value: installed ? "설치됨" : "ONNX 파일 가져오기 가능")
+                                LabeledContent("연산", value: "CPU · FP32 · 256 × 256")
+                                LabeledContent("반복 횟수", value: "\(package.updates)")
+                                LabeledContent("모델 크기", value: ByteCountFormatter.string(fromByteCount: package.bytes, countStyle: .file))
+                                LabeledContent("라이선스", value: "BSD 3-Clause")
+                                Link("공개 구현 · PyTorch Vision", destination: URL(string: "https://github.com/pytorch/vision/blob/v0.22.1/torchvision/models/optical_flow/raft.py")!)
+                                Link("공식 변환 전 체크포인트", destination: package.checkpoint)
+                                Button(installed ? "검증된 ONNX 다시 설치" : "검증된 ONNX 가져오기") {
+                                    importTrackingModel = engine
+                                    importModel = nil
+                                    importing = true
+                                }
+                                if OptionalTrackingModels.installedURL(for: engine) != nil {
+                                    Button("설치 파일 삭제", role: .destructive) {
+                                        do {
+                                            try OptionalTrackingModels.remove(engine)
+                                            if engine.modelURL == nil, pointModel?.wrappedValue == engine {
+                                                pointModel?.wrappedValue = .highest
+                                            }
+                                            onChange()
+                                        } catch { downloads.error = error.localizedDescription }
+                                    }
+                                }
+                            }
+                        }
+                        .disabled(installingTrackingModel)
+                    }
+                    #endif
                 }
                 Section("이 iPad에서 벤치마크") {
                     Picker("시험 해상도", selection: $benchmarkSize) {
@@ -218,9 +253,14 @@ struct PrivacyModelManager: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("완료") { dismiss() } } }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
-                guard let importModel else { return }
+                let detector = importModel
+                let tracker = importTrackingModel
+                importModel = nil
+                importTrackingModel = nil
                 switch result {
-                case .success(let file): downloads.importModel(file, for: importModel)
+                case .success(let file):
+                    if let detector { downloads.importModel(file, for: detector) }
+                    if let tracker { installTrackingFile(file, for: tracker) }
                 case .failure(let error): downloads.error = error.localizedDescription
                 }
             }
@@ -235,6 +275,17 @@ struct PrivacyModelManager: View {
                 if !$0 { downloads.error = nil }
             })) { Button("확인") { downloads.error = nil } } message: { Text(downloads.error ?? "") }
             .onDisappear { benchmarkTask?.cancel() }
+        }
+    }
+
+    private func installTrackingFile(_ url: URL, for engine: CinematicTracker) {
+        installingTrackingModel = true
+        Task {
+            defer { installingTrackingModel = false }
+            do {
+                try await Task.detached { try OptionalTrackingModels.install(url, for: engine) }.value
+                onChange()
+            } catch { downloads.error = error.localizedDescription }
         }
     }
 

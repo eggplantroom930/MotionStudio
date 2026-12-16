@@ -469,8 +469,10 @@ struct EditorView: View {
             } else if model.isSavingMovie {
                 HStack {
                     if let progress = model.movieProgress {
-                        ProgressView(value: Double(progress.processed), total: Double(progress.total)) {
-                            Text("내보내기 · \(progress.processed) / \(progress.total) 완료")
+                        ProgressView(value: progress.fraction) {
+                            Text(progress.stage.rawValue)
+                        } currentValueLabel: {
+                            Text("\(progress.percentage)%").monospacedDigit()
                         }
                     } else {
                         ProgressView("내보내는 중")
@@ -720,19 +722,57 @@ struct EditorView: View {
 
     private var cinematicOutputControls: some View {
         VStack(alignment: .leading, spacing: 13) {
-            if CinematicTracker.available.count > 1 {
+            Picker("분석 품질", selection: $model.analysisQuality) {
+                ForEach(AnalysisQuality.allCases) { Text($0.title).tag($0) }
+            }
+            .disabled(model.isBusy)
+            if model.analysisQuality == .custom {
                 Picker("추적 모델", selection: $model.cinematicEngine) {
-                    ForEach(CinematicTracker.available) { Text($0.loadTitle).tag($0) }
+                    ForEach(CinematicTracker.available.filter {
+                        !model.analysisStages.contains($0) && ($0 != .highest || model.analysisStages.isEmpty)
+                    }) { Text($0.loadTitle).tag($0) }
                 }
                 .disabled(model.isBusy)
+            } else {
+                ForEach(model.analysisQuality.engines) { engine in
+                    Label(engine.title, systemImage: "cpu").font(.caption)
+                }
+            }
+            DisclosureGroup("고급 분석 설정") {
+                if model.analysisQuality == .custom { analysisStages }
+                if model.cinematicPipeline.engines.count > 1 {
+                    Picker("결과 결합", selection: $model.trackingFusion) {
+                        ForEach(TrackingFusion.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                Toggle("추론 시간 제한 해제", isOn: $model.unlimitedAnalysis)
+                Text("포인트 모델은 고정 입력 크기로 동작합니다. 분석용 픽셀과 최종 출력 해상도는 별도로 관리합니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .disabled(model.isBusy)
+            if !model.cinematicPipeline.missing.isEmpty {
+                Text("설치 필요 · " + model.cinematicPipeline.missing.map(\.title).joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.orange)
             }
             Toggle("놓친 피사체 자동으로 다시 찾기", isOn: $model.autoRecoverSubject)
                 .disabled(model.isBusy)
             Button(model.cinematic == nil ? "시네마틱 분석" : "다시 분석", systemImage: "sparkles.tv", action: model.analyzeCinematic)
                 .buttonStyle(.borderedProminent)
-                .disabled(model.isBusy || model.clip == nil || !model.canAnalyzeCinematicTarget)
+                .disabled(model.isBusy || model.clip == nil || !model.canAnalyzeCinematicTarget || !model.cinematicPipeline.missing.isEmpty)
             if let edit = model.cinematic {
-                if let used = edit.trackerUsed { detail("적용된 모델", used.title) }
+                if let report = edit.analysisReport {
+                    DisclosureGroup("모델 비교 · \(report.method.title)") {
+                        ForEach(report.measurements) { measurement in
+                            detail(measurement.engine.title, "\(measurement.tracked) 프레임 · \(measurement.seconds.formatted(.number.precision(.fractionLength(1))))초")
+                        }
+                        detail("결과 불일치", "\(report.disputedFrames.count) 프레임")
+                        if let first = report.disputedFrames.first(where: { $0 > model.frameIndex }) ?? report.disputedFrames.first {
+                            Button("불일치 프레임으로 이동", systemImage: "exclamationmark.triangle") { model.seek(to: first) }
+                        }
+                    }
+                } else if let used = edit.trackerUsed {
+                    detail("적용된 모델", used.title)
+                }
                 Toggle("시네마틱 적용", isOn: $model.isCinematicEnabled)
                     .disabled(model.isBusy)
                 percentageSlider("최대 확대", value: $model.cinematicZoomLimit, range: CinematicPlan.zoomLimits)
@@ -746,6 +786,40 @@ struct EditorView: View {
                 Text("선택한 피사체와 배경 움직임을 분석합니다. 화면은 실제 영상으로 채웁니다.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var analysisStages: some View {
+        VStack(alignment: .leading) {
+            ForEach(Array(model.analysisStages.enumerated()), id: \.element) { index, engine in
+                HStack {
+                    Text(engine.title).font(.caption)
+                    Spacer()
+                    Button("앞으로", systemImage: "arrow.up") {
+                        if index == 0 {
+                            let previous = model.cinematicEngine
+                            model.cinematicEngine = engine
+                            model.analysisStages[0] = previous
+                        } else {
+                            model.analysisStages.swapAt(index, index - 1)
+                        }
+                    }
+                    Button("제거", systemImage: "minus.circle") { model.analysisStages.removeAll { $0 == engine } }
+                }
+                .labelStyle(.iconOnly)
+            }
+            let choices = CinematicTracker.available.filter {
+                $0 != .highest && $0 != model.cinematicEngine && !model.analysisStages.contains($0)
+            }
+            Menu("추적 모델 추가", systemImage: "plus") {
+                ForEach(choices) { engine in
+                    Button(engine.loadTitle) {
+                        if model.cinematicEngine == .highest { model.cinematicEngine = engine == .openCV ? .openCVFast : .openCV }
+                        model.analysisStages.append(engine)
+                    }
+                }
+            }
+            .disabled(choices.isEmpty)
         }
     }
 

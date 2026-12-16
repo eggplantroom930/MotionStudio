@@ -14,6 +14,13 @@ void ms_ai_stop(MSAITracker *tracker);
 // Input is flattened B,T,C,H,W; outputs are B,T,N,2 and B,T,N.
 int32_t ms_ai_run(MSAITracker *tracker, float *video, float *queries, float *points, float *confidence);
 
+typedef struct MSOpticalFlow MSOpticalFlow;
+MSOpticalFlow *ms_flow_open(const char *path);
+void ms_flow_close(MSOpticalFlow *flow);
+void ms_flow_stop(MSOpticalFlow *flow);
+// Inputs are two 256 × 256 planar RGB frames in [0,255]. Output is planar XY flow in pixels.
+int32_t ms_flow_run(MSOpticalFlow *flow, float *first, float *second, float *vectors);
+
 #ifdef __cplusplus
 }
 #endif

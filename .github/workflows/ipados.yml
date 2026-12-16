@@ -20,6 +20,10 @@ on:
         description: Also package standard TAPIR and the windowed Online BootsTAPIR model
         type: boolean
         default: false
+      with_flow_ai:
+        description: Also validate and package the optional RAFT Small and Large models
+        type: boolean
+        default: false
       direct_ipa:
         description: Upload additional temporary IPA parts for direct file delivery
         type: boolean
@@ -53,7 +57,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ (inputs.direct_ipa || inputs.source_ipa_run) && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}${{ inputs.runner_image == 'macos-26-intel' && '-intel' || '' }}${{ inputs.tests_only && '-tests' || '' }}${{ inputs.with_extra_ai && '-extra-ai' || '' }}
+  group: ipados-${{ github.event_name }}-${{ github.ref }}${{ (inputs.direct_ipa || inputs.source_ipa_run) && '-delivery' || '' }}${{ inputs.runner_image == 'macos-15' && '-mac15' || '' }}${{ inputs.runner_image == 'macos-26-intel' && '-intel' || '' }}${{ inputs.tests_only && '-tests' || '' }}${{ inputs.with_extra_ai && '-extra-ai' || '' }}${{ inputs.with_flow_ai && '-flow-ai' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -67,8 +71,12 @@ jobs:
     with:
       additional_models: true
 
+  optical-flow:
+    if: ${{ !inputs.source_ipa_run && inputs.with_flow_ai }}
+    uses: ./.github/workflows/ai-flow.yml
+
   build:
-    needs: [tracking-models, additional-tracking-models]
+    needs: [tracking-models, additional-tracking-models, optical-flow]
     if: ${{ always() && !cancelled() && !inputs.source_ipa_run }}
     runs-on: ${{ inputs.runner_image || 'macos-26' }}
     timeout-minutes: 45
@@ -77,7 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
-        if: needs.tracking-models.result != 'skipped' || needs.additional-tracking-models.result != 'skipped'
+        if: needs.tracking-models.result != 'skipped' || needs.additional-tracking-models.result != 'skipped' || needs.optical-flow.result != 'skipped'
         with:
           pattern: tracker-*
           merge-multiple: true
@@ -87,6 +95,11 @@ jobs:
         run: |
           test -s build/ai-models/tapir-standard.onnx
           test -s build/ai-models/tapir-online-boots.onnx
+      - name: Check requested optical flow models
+        if: inputs.with_flow_ai
+        run: |
+          test -s build/ai-models/raft-small.onnx
+          test -s build/ai-models/raft-large.onnx
       - name: Fetch ONNX Runtime for iPadOS
         run: scripts/ai/fetch-runtime.sh
       - name: Resolve native build tools
@@ -151,7 +164,7 @@ jobs:
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
           printf '%s  %s\n' 8c49adf3e771ccc900af7e1355405c3c885022108c5a877dbfb1b230f931c151 "$app/xfeat.onnx" | shasum -a 256 -c -
-          for model in cotracker3 tapir tapir-standard tapir-online-boots; do
+          for model in cotracker3 tapir tapir-standard tapir-online-boots raft-small raft-large; do
             if test -f "build/ai-models/$model.onnx"; then
               cmp -s "build/ai-models/$model.onnx" "$app/$model.onnx"
             fi

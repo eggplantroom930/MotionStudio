@@ -191,7 +191,8 @@ enum VideoPhotoExport {
 
     static func render(
         clip: VideoClip, appearance: Appearance, colorPolicy: ColorPolicy = .original,
-        container: Container = .mov, trim: ClipTrim? = nil, to destination: URL
+        container: Container = .mov, trim: ClipTrim? = nil, to destination: URL,
+        progress: @escaping @MainActor (ExportProgress) -> Void = { _ in }
     ) async throws {
         let inputFormats = try await clip.track.load(.formatDescriptions).map(VideoFormat.init)
         guard let format = inputFormats.first else { throw ExportError.unsupported }
@@ -222,15 +223,12 @@ enum VideoPhotoExport {
         }
         exporter.outputURL = destination
         exporter.outputFileType = container.fileType
-        await withTaskCancellationHandler {
-            await exporter.export()
-        } onCancel: {
-            exporter.cancelExport()
-        }
-        try Task.checkCancellation()
+        try await ExportProgress.run(exporter, stage: .rendering, progress: progress)
         guard exporter.status == .completed else { throw exporter.error ?? ExportError.failed }
         try await verify(destination, against: clip, color: color, retiming: retiming, trim: trim,
                          size: outputSize, cadence: appearance.cadence)
+        try Task.checkCancellation()
+        await progress(.completed)
     }
 
     static func renderViewport(_ image: CIImage, transform: ViewportTransform, edges: StabilizationEdges) -> CIImage {
