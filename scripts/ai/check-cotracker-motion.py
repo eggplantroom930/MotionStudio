@@ -81,6 +81,10 @@ def main():
                 fits[str(threshold)] = {"lost": lost, "median_error_pixels": float(np.median(errors)) if errors else None,
                                         "worst_error_pixels": max(errors, default=None)}
             print(json.dumps({"input_height": height, "padding": padding, "fit": fits}))
+            if height == 166 and padding == "edge":
+                production = fits["0.42"]
+                if production["lost"] or production["worst_error_pixels"] is None or production["worst_error_pixels"] > 2:
+                    raise RuntimeError("The aspect-preserving tracking fixture exceeded its coverage or error bound")
 
 
 if __name__ == "__main__":

@@ -24,7 +24,16 @@ final class OpenCVTrackingTests: XCTestCase {
         let result = try await AIPointTrackingEngine.track(clip: clip, frames: 0...end, selection: selection,
                                                            engine: engine, timeLimit: 120) { _ in }
         XCTAssertEqual(result.samples.map(\.presentationTime), clip.frames.timestamps.prefix(end + 1).map(MediaTimestamp.init))
-        XCTAssertGreaterThanOrEqual(result.samples.filter { $0.state == .tracked }.count, end * 3 / 4, engine.title)
+        let tracked = result.samples.filter { $0.state == .tracked }.count
+        if engine == .coTracker3Long {
+            XCTAssertGreaterThanOrEqual(tracked, 22, engine.title)
+            let last = try XCTUnwrap(result.samples.last?.bounds?.rect)
+            let expectedX = 122 + Double(end) * 1.35
+            let expectedY = 88 + Double(end) * 0.73
+            XCTAssertLessThan(hypot(last.midX - expectedX, last.midY - expectedY), 2.5)
+        } else {
+            XCTAssertGreaterThanOrEqual(tracked, end * 3 / 4, engine.title)
+        }
     }
 
     private func checkFlowTracker(_ engine: CinematicTracker) async throws {

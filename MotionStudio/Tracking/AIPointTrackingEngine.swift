@@ -115,11 +115,15 @@ enum AIPointTrackingEngine {
         let times = clip.frames.timestamps
         let window = session.window
         let square = CGSize(width: edge, height: edge)
-        let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize, rasterSize: square)
+        let proxy = try AnalysisProxy(sourceSize: clip.geometry.encodedSize, rasterSize: square,
+                                      preservesAspect: session.engine == .coTracker3Long)
+        let content = proxy.contentRect
+        let samplingBounds = content.offsetBy(dx: -0.5, dy: -0.5)
         let decoder = try VideoDecoder(asset: clip.asset, track: clip.track, start: times[frames.lowerBound])
         func toModel(_ point: CGPoint) -> CGPoint {
             let unit = clip.geometry.encodedPoint(fromDisplay: point)
-            return CGPoint(x: unit.x * CGFloat(edge) - 0.5, y: unit.y * CGFloat(edge) - 0.5)
+            return CGPoint(x: content.minX + unit.x * content.width - 0.5,
+                           y: content.minY + unit.y * content.height - 0.5)
         }
         let anchors = try seedPoints(selection).map(toModel)
         let outline = selection.vertices.map(toModel)
@@ -157,12 +161,15 @@ enum AIPointTrackingEngine {
             let (coordinates, scores) = try session.run(video: &buffer, anchors: anchors.map(anchorFit.apply), timeLimit: timeLimit)
             var fits: [AIMotionFit?] = [anchorFit]
             for slot in 1..<buffered {
-                let matches = anchors.indices.compactMap { point -> AIMotionFit.Match? in
-                    let index = slot * points + point
+                let matches = anchors.indices.compactMap { pointIndex -> AIMotionFit.Match? in
+                    let index = slot * points + pointIndex
                     let confidence = scores[index]
                     let x = CGFloat(coordinates[index * 2]), y = CGFloat(coordinates[index * 2 + 1])
-                    guard confidence.isFinite, confidence >= 0.42, (0..<CGFloat(edge)).contains(x), (0..<CGFloat(edge)).contains(y) else { return nil }
-                    return .init(origin: anchors[point], observed: CGPoint(x: x, y: y), confidence: confidence)
+                    let point = CGPoint(x: x, y: y)
+                    guard confidence.isFinite, confidence >= 0.42,
+                          (0..<CGFloat(edge)).contains(x), (0..<CGFloat(edge)).contains(y),
+                          session.engine != .coTracker3Long || samplingBounds.contains(point) else { return nil }
+                    return .init(origin: anchors[pointIndex], observed: point, confidence: confidence)
                 }
                 fits.append(AIMotionFit.fit(matches))
             }
@@ -187,7 +194,7 @@ enum AIPointTrackingEngine {
             }
             await progress(TrackingProgress(processed: predictions.count, total: frames.count))
         }
-        let samples = makeSamples(predictions, clip: clip, start: frames.lowerBound, outline: outline, corners: corners)
+        let samples = makeSamples(predictions, clip: clip, start: frames.lowerBound, outline: outline, corners: corners, content: content)
         return TrackingResult(source: clip.metadata, termination: samples.last?.state == .lost ? .targetLost : .endOfClip, samples: samples)
     }
 
@@ -309,10 +316,12 @@ enum AIPointTrackingEngine {
         }
     }
 
-    private static func makeSamples(_ fits: [AIMotionFit?], clip: VideoClip, start: Int, outline: [CGPoint], corners: [CGPoint]) -> [TrackSample] {
+    private static func makeSamples(_ fits: [AIMotionFit?], clip: VideoClip, start: Int, outline: [CGPoint], corners: [CGPoint],
+                                    content: CGRect = CGRect(x: 0, y: 0, width: edge, height: edge)) -> [TrackSample] {
         let raster = clip.geometry.encodedSize
         func pixel(_ point: CGPoint) -> PixelPoint {
-            PixelPoint(x: (point.x + 0.5) * raster.width / CGFloat(edge), y: (point.y + 0.5) * raster.height / CGFloat(edge))
+            PixelPoint(x: (point.x + 0.5 - content.minX) * raster.width / content.width,
+                       y: (point.y + 0.5 - content.minY) * raster.height / content.height)
         }
         var samples: [TrackSample] = []
         for (offset, fitted) in fits.enumerated() {
@@ -326,7 +335,7 @@ enum AIPointTrackingEngine {
             }
             let bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
             let motion = TrackingMotion(corners: corners.map { pixel(fit.apply($0)) },
-                                        reprojectionErrorPixels: fit.meanError * max(raster.width, raster.height) / CGFloat(edge),
+                                        reprojectionErrorPixels: fit.meanError * max(raster.width / content.width, raster.height / content.height),
                                         inlierCount: fit.inliers, candidateCount: points,
                                         rotationDegrees: atan2(fit.b, fit.a) * 180 / .pi, scale: fit.scale,
                                         reacquired: offset > 0 && fits[offset - 1] == nil)
