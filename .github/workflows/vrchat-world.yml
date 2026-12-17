@@ -1,0 +1,158 @@
+name: VRChat World
+run-name: VRChat ${{ inputs.project }} / ${{ inputs.platform }} / ${{ inputs.operation }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: World project
+        type: choice
+        options: [smoke, existing]
+        default: smoke
+      platform:
+        description: VRChat client platform
+        type: choice
+        options: [StandaloneWindows64, Android, iOS]
+        default: StandaloneWindows64
+      operation:
+        description: Validate, build a bundle, or upload a private world
+        type: choice
+        options: [build, check, deploy-new, deploy-existing]
+        default: build
+      upload_consent:
+        description: I confirm content ownership and the AI usage disclosure for uploads
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Serialize uploads across platforms so runs cannot race on world metadata.
+concurrency:
+  group: vrchat-world-${{ github.repository }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  world:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: windows-2022
+    timeout-minutes: 100
+    environment: vrchat-ci
+    env:
+      CI_PROJECT: ${{ inputs.project }}
+      CI_PLATFORM: ${{ inputs.platform }}
+      CI_OPERATION: ${{ inputs.operation }}
+      CI_CONSENT: ${{ inputs.upload_consent }}
+
+    steps:
+      - name: Check out the world repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          lfs: ${{ inputs.project == 'existing' }}
+
+      - name: Check out the official Worlds template
+        if: inputs.project == 'smoke'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: vrchat-community/template-world
+          ref: 951f83dabfaa1ed4bfb0e9963290b106e41692ba
+          path: .vrchat-ci-template
+          persist-credentials: false
+
+      - name: Resolve the project and target
+        id: prepare
+        env:
+          CI_EXISTING_PROJECT: ${{ vars.VRCHAT_PROJECT_PATH }}
+          CI_EXISTING_SCENE: ${{ vars.VRCHAT_SCENE_PATH }}
+          CI_EXISTING_BLUEPRINT: ${{ vars.VRCHAT_BLUEPRINT_ID }}
+          CI_SMOKE_BLUEPRINT: ${{ vars.VRCHAT_SMOKE_BLUEPRINT_ID }}
+        run: ./.github/vrchat/run.ps1 prepare
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Check out VRCLI 0.20.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: kibalab/VRCLI
+          ref: 5692ba079784330ae042ebdfcd0a7c4f5b3baef2
+          path: .vrchat-ci-vrcli
+          persist-credentials: false
+
+      - name: Restore VPM packages and compile VRCLI
+        id: dependencies
+        env:
+          CI_VPM_REPOS: ${{ inputs.project == 'existing' && vars.VRCHAT_VPM_REPOS || '' }}
+        run: ./.github/vrchat/run.ps1 dependencies
+
+      - name: Install the VRChat Unity Editor and target modules
+        uses: buildalon/unity-setup@97f4caae8042388e32a2d8978d52d02d7eecd87a # v3
+        with:
+          version-file: ${{ steps.prepare.outputs.version-file }}
+          build-targets: ${{ inputs.platform }}
+          allow-security-alert: true
+          cache-installation: true
+
+      - name: Restore Unity import cache
+        if: inputs.project == 'smoke' || github.event.repository.private
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ steps.prepare.outputs.project }}/Library/Artifacts
+            ${{ steps.prepare.outputs.project }}/Library/ArtifactDB
+            ${{ steps.prepare.outputs.project }}/Library/SourceAssetDB
+            ${{ steps.prepare.outputs.project }}/Library/ShaderCache
+            ${{ steps.prepare.outputs.project }}/Library/PackageCache
+          key: vrchat-import-v1-${{ runner.os }}-2022.3.22f1-${{ inputs.project }}-${{ inputs.platform }}-${{ steps.dependencies.outputs.key }}-${{ github.sha }}
+          restore-keys: vrchat-import-v1-${{ runner.os }}-2022.3.22f1-${{ inputs.project }}-${{ inputs.platform }}-${{ steps.dependencies.outputs.key }}-
+
+      - name: Activate Unity
+        id: unity-license
+        env:
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: ./.github/vrchat/run.ps1 activate
+
+      - name: Generate the smoke world scene
+        if: inputs.project == 'smoke'
+        run: ./.github/vrchat/run.ps1 scene
+
+      - name: Validate and build or upload with VRCLI
+        env:
+          VRCLI_USERNAME: ${{ secrets.VRCHAT_USERNAME }}
+          VRCLI_PASSWORD: ${{ secrets.VRCHAT_PASSWORD }}
+          VRCLI_TOTP_SECRET: ${{ secrets.VRCHAT_TOTP_SECRET }}
+          CI_AI_TAGS: ${{ vars.VRCHAT_AI_USAGE_TAGS }}
+          CI_AI_DETAILS: ${{ vars.VRCHAT_AI_USAGE_DETAILS }}
+        run: ./.github/vrchat/run.ps1 world
+
+      - name: Return the Unity license
+        if: always() && steps.unity-license.outcome != 'skipped'
+        run: ./.github/vrchat/run.ps1 return-license
+
+      - name: Archive Unity and VRCLI diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: vrchat-diagnostics-${{ inputs.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vrchat-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Archive the build-only world bundle
+        if: inputs.operation == 'build' && (inputs.project == 'smoke' || github.event.repository.private)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: vrchat-world-${{ inputs.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vrchat-output/world.vrcw
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
