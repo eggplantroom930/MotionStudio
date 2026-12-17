@@ -1,0 +1,390 @@
+diff --git a/Packages/com.kibalab.vrcli/Editor/ContentHandler.cs b/Packages/com.kibalab.vrcli/Editor/ContentHandler.cs
+index 6e461c3..0c824af 100644
+--- a/Packages/com.kibalab.vrcli/Editor/ContentHandler.cs
++++ b/Packages/com.kibalab.vrcli/Editor/ContentHandler.cs
+@@ -134,9 +134,19 @@ namespace KibaLab.WorldDeployment.Editor
+             DeploymentLog.Info("PREPARE", "Opened content scene: " + scenePath);
+         }
+ 
++        public static BuildTarget GetBuildTarget(string platform)
++        {
++            switch (platform)
++            {
++                case "Android": return BuildTarget.Android;
++                case "iOS": return BuildTarget.iOS;
++                default: return BuildTarget.StandaloneWindows64;
++            }
++        }
++
+         public static void ValidatePlatform(string requestedPlatform)
+         {
+-            BuildTarget expected = requestedPlatform == "Android" ? BuildTarget.Android : BuildTarget.StandaloneWindows64;
++            BuildTarget expected = GetBuildTarget(requestedPlatform);
+             if (EditorUserBuildSettings.activeBuildTarget != expected)
+                 throw new InvalidOperationException("Unity active build target is " + EditorUserBuildSettings.activeBuildTarget + ", but VRCLI requested " + expected + ".");
+             DeploymentLog.Info("PREPARE", "Active Unity build target matches " + expected + ".");
+diff --git a/Packages/com.kibalab.vrcli/Editor/DeploymentEntryPoint.cs b/Packages/com.kibalab.vrcli/Editor/DeploymentEntryPoint.cs
+index ac52051..4786c43 100644
+--- a/Packages/com.kibalab.vrcli/Editor/DeploymentEntryPoint.cs
++++ b/Packages/com.kibalab.vrcli/Editor/DeploymentEntryPoint.cs
+@@ -71,7 +71,7 @@ namespace KibaLab.WorldDeployment.Editor
+ 
+                 DeploymentOutcome outcome = await handler.DeployAsync(request, scenePath);
+                 DeploymentResult.Write(request.ResultFile, true, 0, outcome.Blueprint, outcome.Created, request.Platform, request.ContentType.ToString(), "complete", outcome.Message, outcome: outcome);
+-                DeploymentLog.Phase("COMPLETE", "Deployment completed successfully for " + outcome.Blueprint + ".");
++                DeploymentLog.Phase("COMPLETE", outcome.Message);
+                 EditorApplication.Exit(0);
+             }
+             catch (Exception exception)
+diff --git a/Packages/com.kibalab.vrcli/Editor/DeploymentRequest.cs b/Packages/com.kibalab.vrcli/Editor/DeploymentRequest.cs
+index 5e50d95..77e8f56 100644
+--- a/Packages/com.kibalab.vrcli/Editor/DeploymentRequest.cs
++++ b/Packages/com.kibalab.vrcli/Editor/DeploymentRequest.cs
+@@ -121,9 +121,9 @@ namespace KibaLab.WorldDeployment.Editor
+                     EnsurePositive(DeploymentEnvironment.RecommendedCapacity, request.RecommendedCapacity);
+             }
+ 
+-            if (request.Platform != "StandaloneWindows64" && request.Platform != "Android")
++            if (request.Platform != "StandaloneWindows64" && request.Platform != "Android" && request.Platform != "iOS")
+             {
+-                throw new ArgumentException("VRCLI_PLATFORM must be StandaloneWindows64 or Android.");
++                throw new ArgumentException("VRCLI_PLATFORM must be StandaloneWindows64, Android or iOS.");
+             }
+ 
+             return request;
+diff --git a/Packages/com.kibalab.vrcli/Editor/World/WorldChecker.cs b/Packages/com.kibalab.vrcli/Editor/World/WorldChecker.cs
+index bfe9274..ef157f6 100644
+--- a/Packages/com.kibalab.vrcli/Editor/World/WorldChecker.cs
++++ b/Packages/com.kibalab.vrcli/Editor/World/WorldChecker.cs
+@@ -17,9 +17,7 @@ namespace KibaLab.WorldDeployment.Editor
+         {
+             CheckReport report = new CheckReport();
+             DeploymentLog.Phase("PREPARE", "Opening the target scene for a read-only preflight check.");
+-            BuildTarget expectedTarget = request.Platform == "Android"
+-                ? BuildTarget.Android
+-                : BuildTarget.StandaloneWindows64;
++            BuildTarget expectedTarget = ContentScene.GetBuildTarget(request.Platform);
+             if (EditorUserBuildSettings.activeBuildTarget != expectedTarget)
+             {
+                 report.AddError("Unity active build target is " + EditorUserBuildSettings.activeBuildTarget +
+@@ -51,6 +49,12 @@ namespace KibaLab.WorldDeployment.Editor
+             string blueprintId = string.IsNullOrWhiteSpace(request.BlueprintId)
+                 ? pipeline.blueprintId
+                 : request.BlueprintId;
++            if (Environment.GetEnvironmentVariable("VRCHAT_CI_REQUIRE_SCENE_ID") == "1" &&
++                !string.Equals(pipeline.blueprintId, request.BlueprintId, StringComparison.Ordinal))
++            {
++                report.AddError("The scene PipelineManager must match the configured world Blueprint ID.");
++                return report;
++            }
+             report.Blueprint = string.IsNullOrWhiteSpace(blueprintId) ? null : blueprintId;
+             if (!string.IsNullOrWhiteSpace(request.BlueprintId)) pipeline.blueprintId = request.BlueprintId;
+ 
+diff --git a/Packages/com.kibalab.vrcli/Editor/World/WorldDeployer.cs b/Packages/com.kibalab.vrcli/Editor/World/WorldDeployer.cs
+index c08ace8..0fa72b1 100644
+--- a/Packages/com.kibalab.vrcli/Editor/World/WorldDeployer.cs
++++ b/Packages/com.kibalab.vrcli/Editor/World/WorldDeployer.cs
+@@ -2,6 +2,7 @@ using System;
+ using System.Collections.Generic;
+ using System.Globalization;
+ using System.IO;
++using System.Linq;
+ using System.Reflection;
+ using System.Threading.Tasks;
+ using UnityEditor;
+@@ -38,6 +39,15 @@ namespace KibaLab.WorldDeployment.Editor
+             DeploymentLog.Info("PREPARE", "VRC_SceneDescriptor and PipelineManager were found.");
+             DeploymentLog.Phase("TARGET", "Selected the world descriptor from the requested scene.");
+ 
++            string bundleDirectory = Environment.GetEnvironmentVariable("VRCHAT_CI_BUNDLE_DIR");
++            bool buildOnly = !string.IsNullOrWhiteSpace(bundleDirectory);
++            if (!request.IsNew &&
++                Environment.GetEnvironmentVariable("VRCHAT_CI_REQUIRE_SCENE_ID") == "1" &&
++                !string.Equals(pipeline.blueprintId, request.BlueprintId, StringComparison.Ordinal))
++            {
++                throw new ArgumentException("The scene PipelineManager must match the configured world Blueprint ID.");
++            }
++
+             if (!request.IsNew)
+             {
+                 bool usesSceneBlueprint = string.IsNullOrWhiteSpace(request.BlueprintId);
+@@ -88,6 +98,7 @@ namespace KibaLab.WorldDeployment.Editor
+             {
+                 DeploymentLog.Phase("WORLD", "Fetching the existing VRChat world record.");
+                 world = await WorldMetadata.FetchOwnedAsync(request.BlueprintId);
++                RequirePrivateWorld(world);
+                 WorldMetadata.Apply(ref world, request);
+                 DeploymentLog.Info("WORLD", "World: " + world.Name + " (version " + world.Version + ")");
+                 DeploymentLog.Info("WORLD", "Release status: " + world.ReleaseStatus);
+@@ -98,13 +109,14 @@ namespace KibaLab.WorldDeployment.Editor
+             }
+ 
+             pipeline.blueprintId = request.BlueprintId;
+-            if (request.IsNew)
++            bool disclosureChanged = false;
++            if (!buildOnly)
+             {
+-                await OwnershipAgreement.AcceptForNewContentAsync(request.BlueprintId, request.OwnershipAccepted);
+-            }
+-            else
+-            {
+-                await OwnershipAgreement.EnsureAsync(request.BlueprintId, request.OwnershipAccepted);
++                disclosureChanged = ApplyAiDisclosure(ref world);
++                if (request.IsNew)
++                    await OwnershipAgreement.AcceptForNewContentAsync(request.BlueprintId, request.OwnershipAccepted);
++                else
++                    await OwnershipAgreement.EnsureAsync(request.BlueprintId, request.OwnershipAccepted);
+             }
+             (string path, string signature) build;
+             if (request.IsResume)
+@@ -134,6 +146,21 @@ namespace KibaLab.WorldDeployment.Editor
+                 {
+                     DeploymentLog.Phase("BUILD", "Starting SDK validation and world asset-bundle build for " + request.Platform + ".");
+                     DeploymentLog.Info("SIGNATURE", "The SDK will generate a fresh signature for this bundle.");
++                    if (buildOnly)
++                    {
++                        string bundlePath = await builder.Build();
++                        if (string.IsNullOrWhiteSpace(bundlePath) || !File.Exists(bundlePath))
++                            throw new BuilderException("The SDK did not produce a bundle.");
++                        Directory.CreateDirectory(bundleDirectory);
++                        string destination = Path.Combine(bundleDirectory, "world.vrcw");
++                        File.Copy(bundlePath, destination, true);
++                        return new DeploymentOutcome
++                        {
++                            Message = "SDK world bundle built without uploading.",
++                            Artifact = BuildArtifact.Capture(destination)
++                        };
++                    }
++
+                     build = await builder.BuildWithSignature();
+                 }
+                 finally
+@@ -185,6 +212,12 @@ namespace KibaLab.WorldDeployment.Editor
+             }
+             else
+             {
++                if (disclosureChanged || request.HasMetadataUpdate)
++                {
++                    uploaded = await VRCApi.UpdateWorldInfo(request.BlueprintId, world);
++                    VerifyWorld(uploaded, request.BlueprintId, world);
++                }
++
+                 uploaded = await VRCApi.UpdateWorldBundle(
+                     request.BlueprintId,
+                     world,
+@@ -192,13 +225,6 @@ namespace KibaLab.WorldDeployment.Editor
+                     build.signature,
+                     OnApiUploadProgress);
+ 
+-                if (request.HasMetadataUpdate)
+-                {
+-                    DeploymentLog.Info("UPLOAD", "Saving requested world metadata fields.");
+-                    uploaded = await VRCApi.UpdateWorldInfo(request.BlueprintId, world);
+-                    DeploymentLog.Info("UPLOAD", "World metadata update completed.");
+-                }
+-
+                 if (request.UpdateThumbnail)
+                 {
+                     ResetUploadProgress(false);
+@@ -213,8 +239,7 @@ namespace KibaLab.WorldDeployment.Editor
+                 }
+             }
+ 
+-            if (string.IsNullOrWhiteSpace(uploaded.ID))
+-                throw new UploadException("VRChat did not return the uploaded world record.");
++            VerifyWorld(uploaded, request.BlueprintId, world);
+             DeploymentLog.Info("UPLOAD", request.IsNew
+                 ? "Bundle and thumbnail uploads completed; the new world record was created."
+                 : "Bundle upload completed; the platform asset reference was updated.");
+@@ -233,6 +258,47 @@ namespace KibaLab.WorldDeployment.Editor
+             };
+         }
+ 
++        private static void RequirePrivateWorld(VRCWorld world)
++        {
++            if (!string.Equals(world.ReleaseStatus, "private", StringComparison.Ordinal))
++                throw new UploadException("The VRChat world must be private.");
++        }
++
++        private static void VerifyWorld(VRCWorld received, string id, VRCWorld expected)
++        {
++            RequirePrivateWorld(received);
++            if (!string.Equals(received.ID, id, StringComparison.Ordinal))
++                throw new UploadException("VRChat did not return the expected Blueprint ID.");
++            if (!new HashSet<string>((expected.Tags ?? new List<string>()).Where(IsAiTag)).SetEquals(
++                (received.Tags ?? new List<string>()).Where(IsAiTag)) ||
++                !string.Equals(received.AiDisclosure ?? "", expected.AiDisclosure ?? "", StringComparison.Ordinal))
++                throw new UploadException("VRChat did not retain the selected AI disclosure.");
++        }
++
++        private static bool IsAiTag(string tag)
++        {
++            return tag == "ai_none" || tag == "ai_assets" || tag == "ai_code" || tag == "ai_other";
++        }
++
++        private static bool ApplyAiDisclosure(ref VRCWorld world)
++        {
++            string selection = Environment.GetEnvironmentVariable("VRCHAT_CI_AI_TAGS") ?? "";
++            string[] tags = selection.Split(',').Select(tag => tag.Trim()).Distinct().ToArray();
++            if (tags.Any(tag => !IsAiTag(tag)) || (tags.Contains("ai_none") && tags.Length != 1))
++                throw new ArgumentException("Select valid VRChat AI usage tags before uploading.");
++            string details = Environment.GetEnvironmentVariable("VRCHAT_CI_AI_DETAILS") ?? "";
++            if (details.Length > 512)
++                throw new ArgumentException("VRChat AI usage details must have at most 512 characters.");
++            if (tags.Contains("ai_none")) details = string.Empty;
++            var originalTags = world.Tags ?? new List<string>();
++            if (new HashSet<string>(originalTags.Where(IsAiTag)).SetEquals(tags) &&
++                string.Equals(world.AiDisclosure ?? "", details, StringComparison.Ordinal))
++                return false;
++            world.Tags = originalTags.Where(tag => !IsAiTag(tag)).Concat(tags).ToList();
++            world.AiDisclosure = details;
++            return true;
++        }
++
+         private static void SynchronizeBuilderBlueprint(IVRCSdkWorldBuilderApi builder, string blueprintId)
+         {
+             FieldInfo lastBlueprint = builder.GetType().GetField(
+diff --git a/src/VRCLI/CommandLineParser.cs b/src/VRCLI/CommandLineParser.cs
+index 6094d5d..56522b7 100644
+--- a/src/VRCLI/CommandLineParser.cs
++++ b/src/VRCLI/CommandLineParser.cs
+@@ -318,7 +318,7 @@ public sealed class CommandLineParser
+ 
+         if (!TryParsePlatform(platformValue, out BuildPlatform platform))
+         {
+-            return ParseResult.Failure("--platform must be StandaloneWindows64 or Android.");
++            return ParseResult.Failure("--platform must be StandaloneWindows64, Android or iOS.");
+         }
+ 
+         string? password = Get(values, "password") ?? Environment.GetEnvironmentVariable(DeploymentEnvironment.Password);
+@@ -552,6 +552,9 @@ public sealed class CommandLineParser
+             case "standalonewindows64":
+                 platform = BuildPlatform.StandaloneWindows64;
+                 return true;
++            case "ios":
++                platform = BuildPlatform.iOS;
++                return true;
+             case "android":
+                 platform = BuildPlatform.Android;
+                 return true;
+diff --git a/src/VRCLI/DeployOptions.cs b/src/VRCLI/DeployOptions.cs
+index bbee983..c7002c0 100644
+--- a/src/VRCLI/DeployOptions.cs
++++ b/src/VRCLI/DeployOptions.cs
+@@ -44,7 +44,8 @@ public enum OperationMode
+ public enum BuildPlatform
+ {
+     StandaloneWindows64,
+-    Android
++    Android,
++    iOS
+ }
+ 
+ public enum TerminalMode
+diff --git a/src/VRCLI/DeploymentApplication.cs b/src/VRCLI/DeploymentApplication.cs
+index 8d945b4..9fa7d3c 100644
+--- a/src/VRCLI/DeploymentApplication.cs
++++ b/src/VRCLI/DeploymentApplication.cs
+@@ -319,7 +319,8 @@ public sealed class DeploymentApplication(
+             }
+             if (bridgeResult != null)
+             {
+-                if (bridgeResult.Success && options.Operation == OperationMode.Deploy)
++                if (bridgeResult.Success && options.Operation == OperationMode.Deploy &&
++                    Environment.GetEnvironmentVariable("VRCHAT_CI_BUNDLE_DIR") is not { Length: > 0 })
+                 {
+                     await ReportAsync(terminalUi, "VERIFY", "Verifying the uploaded platform package with the VRChat server.", true);
+                     try
+@@ -512,6 +513,8 @@ public sealed class DeploymentApplication(
+     private static string? ValidateContentOptions(DeployOptions options, ProjectContentType contentType)
+     {
+         if (options.Operation == OperationMode.Meta) return null;
++        if (contentType != ProjectContentType.World)
++            return "This CI build of VRCLI only accepts Worlds SDK projects.";
+ 
+         if (contentType == ProjectContentType.World)
+         {
+@@ -588,7 +591,12 @@ public sealed class DeploymentApplication(
+         Add(startInfo, "-batchmode");
+         Add(startInfo, "-accept-apiupdate");
+         Add(startInfo, "-projectPath", options.ProjectPath);
+-        Add(startInfo, "-buildTarget", options.Platform == BuildPlatform.Android ? "Android" : "Win64");
++        Add(startInfo, "-buildTarget", options.Platform switch
++        {
++            BuildPlatform.Android => "Android",
++            BuildPlatform.iOS => "iOS",
++            _ => "Win64"
++        });
+         Add(startInfo, "-executeMethod", "KibaLab.WorldDeployment.Editor.DeploymentEntryPoint.Run");
+         Add(startInfo, "-logFile", "-");
+ 
+@@ -711,7 +719,7 @@ VRCLI commands and parameters
+   --new                         Create a private world; deploy only
+   --scene <Assets/...unity>     Scene to deploy or check; auto-detected when unambiguous
+   --target <hierarchy/path>     Avatar GameObject to deploy/check when a scene contains several avatars
+-  --platform <platform>         Deploy/check target: StandaloneWindows64 or Android; default StandaloneWindows64
++  --platform <platform>         Deploy/check target: StandaloneWindows64, Android or iOS (worlds); default StandaloneWindows64
+   --login <username-or-email>   VRChat account; default VRCLI_USERNAME
+   --password <password>         Account password; default VRCLI_PASSWORD; visible in shell history
+   --title <name>                Content name; required for a new world or avatar
+diff --git a/src/VRCLI/DeploymentVerifier.cs b/src/VRCLI/DeploymentVerifier.cs
+index b5f11e3..6d8159c 100644
+--- a/src/VRCLI/DeploymentVerifier.cs
++++ b/src/VRCLI/DeploymentVerifier.cs
+@@ -15,7 +15,12 @@ public sealed class DeploymentVerifier
+         if (string.IsNullOrWhiteSpace(result.Blueprint))
+             return new DeploymentVerification(false, "The SDK result did not contain a Blueprint to verify.");
+ 
+-        string expectedPlatform = platform == BuildPlatform.Android ? "android" : "standalonewindows";
++        string expectedPlatform = platform switch
++        {
++            BuildPlatform.Android => "android",
++            BuildPlatform.iOS => "ios",
++            _ => "standalonewindows"
++        };
+         DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+         RemoteContentSnapshot? latest = null;
+         while (DateTimeOffset.UtcNow < deadline)
+diff --git a/src/VRCLI/UnityProjectConfigurator.cs b/src/VRCLI/UnityProjectConfigurator.cs
+index 9ecf182..8e4027d 100644
+--- a/src/VRCLI/UnityProjectConfigurator.cs
++++ b/src/VRCLI/UnityProjectConfigurator.cs
+@@ -37,7 +37,12 @@ public static class UnityProjectConfigurator
+                 "Unable to locate scriptingDefineSymbols in ProjectSettings/ProjectSettings.asset.");
+         }
+ 
+-        string target = platform == BuildPlatform.Android ? "Android" : "Standalone";
++        string target = platform switch
++        {
++            BuildPlatform.Android => "Android",
++            BuildPlatform.iOS => "iPhone",
++            _ => "Standalone"
++        };
+         string targetPrefix = "    " + target + ":";
+         int nextSection = FindNextSection(lines, defineLine + 1);
+         int targetLine = -1;
+diff --git a/tests/VRCLI.Tests/CommandLineParserTests.cs b/tests/VRCLI.Tests/CommandLineParserTests.cs
+index b424323..b61b3ce 100644
+--- a/tests/VRCLI.Tests/CommandLineParserTests.cs
++++ b/tests/VRCLI.Tests/CommandLineParserTests.cs
+@@ -945,7 +945,19 @@ public sealed class CommandLineParserTests
+             "--platform", platform
+         });
+ 
+-        Assert.Contains("StandaloneWindows64 or Android", result.Error);
++        Assert.Contains("StandaloneWindows64, Android or iOS", result.Error);
++    }
++
++    [Fact]
++    public void AcceptsIosWorldTarget()
++    {
++        ParseResult result = new CommandLineParser().Parse(new[]
++        {
++            "check", "--login", "kibalab", "--password", "1234", "--platform", "iOS"
++        });
++
++        Assert.Null(result.Error);
++        Assert.Equal(BuildPlatform.iOS, result.Options!.Platform);
+     }
+ 
+     [Fact]
