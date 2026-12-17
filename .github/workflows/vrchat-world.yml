@@ -1,7 +1,11 @@
 name: VRChat World
-run-name: VRChat ${{ inputs.project }} / ${{ inputs.platform }} / ${{ inputs.operation }}
+run-name: ${{ github.event_name == 'pull_request' && 'VRChat Windows bootstrap' || format('VRChat {0} / {1} / {2}', inputs.project, inputs.platform, inputs.operation) }}
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/vrchat-world.yml'
+      - '.github/vrchat/**'
   workflow_dispatch:
     inputs:
       project:
@@ -29,7 +33,7 @@ permissions:
 
 # Serialize uploads across platforms so runs cannot race on world metadata.
 concurrency:
-  group: vrchat-world-${{ github.repository }}
+  group: vrchat-world-${{ github.event.pull_request.number || github.repository }}
   cancel-in-progress: false
 
 defaults:
@@ -38,7 +42,7 @@ defaults:
 
 jobs:
   world:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: windows-2022
     timeout-minutes: 100
     environment: vrchat-ci
@@ -156,3 +160,48 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+
+  bootstrap:
+    name: Verify Windows setup without account credentials
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      CI_PROJECT: smoke
+      CI_OPERATION: check
+    steps:
+      - name: Check out the CI change
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check out the official Worlds template
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: vrchat-community/template-world
+          ref: 951f83dabfaa1ed4bfb0e9963290b106e41692ba
+          path: .vrchat-ci-template
+          persist-credentials: false
+      - name: Resolve the pinned Unity version
+        id: prepare
+        run: ./.github/vrchat/run.ps1 prepare
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 8.0.x
+      - name: Check out VRCLI 0.20.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: kibalab/VRCLI
+          ref: 5692ba079784330ae042ebdfcd0a7c4f5b3baef2
+          path: .vrchat-ci-vrcli
+          persist-credentials: false
+      - name: Restore VPM packages and compile VRCLI
+        run: ./.github/vrchat/run.ps1 dependencies
+      - name: Test the patched VRCLI
+        run: dotnet test .vrchat-ci-vrcli/tests/VRCLI.Tests --configuration Release --nologo
+      - name: Verify the Windows Unity Editor and iOS module install
+        uses: buildalon/unity-setup@97f4caae8042388e32a2d8978d52d02d7eecd87a # v3
+        with:
+          version-file: ${{ steps.prepare.outputs.version-file }}
+          build-targets: iOS
+          allow-security-alert: true

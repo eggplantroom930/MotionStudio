@@ -204,30 +204,28 @@ switch ($Phase) {
         $selectedId = @()
         if ($env:CI_BLUEPRINT) { $selectedId = @('--blueprint', $env:CI_BLUEPRINT) }
 
-        $operations = @('check')
-        if ($env:CI_OPERATION -ne 'check') { $operations += 'deploy' }
-        foreach ($operation in $operations) {
-            $invocation = @($operation) + $common + $selectedId
-            if ($operation -eq 'deploy') {
-                $invocation += '--yes'
-                if (!$env:CI_BLUEPRINT) {
-                    $invocation += @('--new', '--title', 'MotionStudio CI Smoke',
-                        '--thumbnail', (Join-Path $runOutput 'thumbnail.png'), '--capacity', '8', '--recommended-capacity', '8')
-                }
+        # SDK builds validate the scene in the same authenticated Unity session.
+        $operation = if ($env:CI_OPERATION -eq 'check') { 'check' } else { 'deploy' }
+        $invocation = @($operation) + $common + $selectedId
+        if ($operation -eq 'deploy') {
+            $invocation += '--yes'
+            if (!$env:CI_BLUEPRINT) {
+                $invocation += @('--new', '--title', 'MotionStudio CI Smoke',
+                    '--thumbnail', (Join-Path $runOutput 'thumbnail.png'), '--capacity', '8', '--recommended-capacity', '8')
             }
-            $json = Join-Path $env:RUNNER_TEMP "vrcli-$operation.raw.json"
-            $raw = Join-Path $env:RUNNER_TEMP "vrcli-$operation.raw.log"
-            & $vrcli @invocation 1> $json 2> $raw
-            $exitCode = $LASTEXITCODE
-            try {
-                $result = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
-            } finally {
-                Write-SafeLog $raw "vrcli-$operation.log"
-                Write-SafeLog $json "vrcli-$operation.json"
-            }
-            if ($exitCode -ne 0 -or !$result.Success -or $result.ContentType -ne 'World') {
-                throw "VRCLI $operation failed (exit $exitCode). See the VRChat diagnostics artifact."
-            }
+        }
+        $json = Join-Path $env:RUNNER_TEMP "vrcli-$operation.raw.json"
+        $raw = Join-Path $env:RUNNER_TEMP "vrcli-$operation.raw.log"
+        & $vrcli @invocation 1> $json 2> $raw
+        $exitCode = $LASTEXITCODE
+        try {
+            $result = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+        } finally {
+            Write-SafeLog $raw "vrcli-$operation.log"
+            Write-SafeLog $json "vrcli-$operation.json"
+        }
+        if ($exitCode -ne 0 -or !$result.Success -or $result.ContentType -ne 'World') {
+            throw "VRCLI $operation failed (exit $exitCode). See the VRChat diagnostics artifact."
         }
         if ($env:CI_OPERATION -eq 'build' -and !(Test-Path -LiteralPath (Join-Path $runOutput 'world.vrcw') -PathType Leaf)) {
             throw 'The build completed without a VRChat bundle.'
